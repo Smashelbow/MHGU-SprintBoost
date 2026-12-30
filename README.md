@@ -8,6 +8,9 @@ Monster Hunter Generations Ultimate / XX (MHGU) 1.4.0 的 Forge 插件：强化�
 - Mod / 安装文件夹：`SprintBoost`
 - 当前版本：**v1.0.0**
 
+- 仓库：<https://github.com/Smashelbow/MHGU-SprintBoost>
+- 最新 Release：<https://github.com/Smashelbow/MHGU-SprintBoost/releases/latest>
+
 > 项目名：`MHGU-SprintBoost`（为了在 GitHub 上看出是 MHGU 的 mod）；插件名、mod 文件夹名、压缩包内目录仍是 `SprintBoost`。
 
 ## 功能
