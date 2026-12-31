@@ -64,6 +64,7 @@ extern void forge_log(int level, const char *fmt, ...);
  */
 extern int igSliderInt(const char *label, int *v, int v_min, int v_max,
                        const char *format, int flags);
+extern int igInputInt(const char *label, int *v, int step, int step_fast, int flags);
 extern void igTextUnformatted(const char *text, const char *text_end);
 extern void igText(const char *fmt, ...);
 extern void igSpacing(void);
@@ -147,8 +148,10 @@ extern void igSpacing(void);
 #define CLIMB_JUMP_DISTANCE_MULTIPLIER 3.0f
 #define CLIMB_BURST_FRAMES          15u
 #define MOVE_PERCENT_DEFAULT      200
-#define MOVE_PERCENT_MIN          100
-#define MOVE_PERCENT_MAX          300
+#define MOVE_SLIDER_MIN           100
+#define MOVE_SLIDER_MAX           500
+#define MOVE_INPUT_MIN            100
+#define MOVE_INPUT_MAX            1000
 #define FLAT_SPRINT_BASE_RATE  1.25f  /* flat-ground sprint base seen in traces (+0x14B0) */
 #define ANIMATION_RATE_MULTIPLIER 1.2f  /* at default MOVE_PERCENT_DEFAULT */
 #define AIR_SPEED_MULTIPLIER   (5.0f / 3.0f)  /* dune crest: at default MOVE_PERCENT_DEFAULT */
@@ -209,6 +212,7 @@ static float g_sprint_target = SPRINT_MULTIPLIER;
  * At the defaults the derived values equal the original constants above.
  */
 static int g_move_percent = MOVE_PERCENT_DEFAULT;
+static int g_move_slider_percent = MOVE_PERCENT_DEFAULT;
 static int g_move_applied_percent = MOVE_PERCENT_DEFAULT;
 static float g_move_multiplier = SPRINT_MULTIPLIER;
 static float g_anim_multiplier = ANIMATION_RATE_MULTIPLIER;
@@ -756,10 +760,10 @@ static void update_climb_stamina(u32 hunter, u32 slot, bool active)
  */
 static void update_derived_speeds(void)
 {
-    if (g_move_percent < MOVE_PERCENT_MIN)
-        g_move_percent = MOVE_PERCENT_MIN;
-    if (g_move_percent > MOVE_PERCENT_MAX)
-        g_move_percent = MOVE_PERCENT_MAX;
+    if (g_move_percent < MOVE_INPUT_MIN)
+        g_move_percent = MOVE_INPUT_MIN;
+    if (g_move_percent > MOVE_INPUT_MAX)
+        g_move_percent = MOVE_INPUT_MAX;
     float move = (float)g_move_percent * 0.01f;
     float t = (move - 1.0f) / (SPRINT_MULTIPLIER - 1.0f);
     g_move_multiplier = move;
@@ -1252,11 +1256,26 @@ EXPORT void forge_onUpdate(float dt)
 EXPORT void forge_onImGuiRender(void)
 {
     int before = g_move_percent;
+    int slider_before = g_move_slider_percent;
 
     igSpacing();
     igTextUnformatted("SprintBoost - movement speed", 0);
-    igSliderInt("Movement speed", &g_move_percent,
-                MOVE_PERCENT_MIN, MOVE_PERCENT_MAX, "%d%%", 0);
+    igSliderInt("Movement speed", &g_move_slider_percent,
+                MOVE_SLIDER_MIN, MOVE_SLIDER_MAX, "%d%%", 0);
+    if (g_move_slider_percent != slider_before) {
+        /* The slider was dragged: it becomes the authoritative value. */
+        g_move_percent = g_move_slider_percent;
+    } else if (g_move_slider_percent != g_move_percent) {
+        /* A value typed in the input box outside the slider range: keep the thumb in range. */
+        int shown = g_move_percent;
+        if (shown < MOVE_SLIDER_MIN)
+            shown = MOVE_SLIDER_MIN;
+        if (shown > MOVE_SLIDER_MAX)
+            shown = MOVE_SLIDER_MAX;
+        g_move_slider_percent = shown;
+    }
+    igInputInt("Custom speed (%)", &g_move_percent, 0, 0, 0);
+    igTextUnformatted("Slider: 100% - 500%. Input: 100% - 1000%.", 0);
     igTextUnformatted("200% = x2.0 sprint movement (default).", 0);
     igTextUnformatted("Animation follows: 200% -> x1.2, 250% -> x1.3.", 0);
     igTextUnformatted("Village and dune-crest speeds also follow automatically.", 0);

@@ -49,6 +49,8 @@ REC_MENU_SLIDER_MIN = 0x138
 REC_MENU_SLIDER_MAX = 0x13C
 REC_MENU_TEXT_UNF_CALLS = 0x140
 REC_MENU_SPACING_CALLS = 0x144
+REC_MENU_INPUT_VALUE = 0x148
+REC_MENU_INPUT_CALLS = 0x14C
 
 STUB_MAIN = PLUGIN_BASE + 0x8000
 STUB_HOOK = PLUGIN_BASE + 0x8040
@@ -60,6 +62,7 @@ STUB_ORIG_RATE2 = PLUGIN_BASE + 0x9300
 STUB_IG_SLIDER = PLUGIN_BASE + 0x9400
 STUB_IG_TEXT_UNF = PLUGIN_BASE + 0x9440
 STUB_IG_SPACING = PLUGIN_BASE + 0x9480
+STUB_IG_INPUT_INT = PLUGIN_BASE + 0x94C0
 
 ks = Ks(KS_ARCH_ARM, KS_MODE_ARM)
 
@@ -305,6 +308,23 @@ def main() -> int:
         "add r1, r1, #1\n"
         "str r1, [r0, #0x144]\n"
         "bx lr", STUB_IG_SPACING))
+    # igInputInt writes only when REC_MENU_INPUT_VALUE is non-zero, so slider
+    # tests (which leave it zero) are not overwritten by the input field.
+    mu.mem_write(STUB_IG_INPUT_INT, asm(
+        "push {r4, r5, lr}\n"
+        "mov r4, r1\n"
+        f"movw r5, {lo(RECORD)}\n"
+        f"movt r5, {hi(RECORD)}\n"
+        "ldr r0, [r5, #0x14C]\n"
+        "add r0, r0, #1\n"
+        "str r0, [r5, #0x14C]\n"
+        "ldr r0, [r5, #0x148]\n"
+        "cmp r0, #0\n"
+        "beq ig_input_no_write\n"
+        "str r0, [r4]\n"
+        "ig_input_no_write:\n"
+        "mov r0, #0\n"
+        "pop {r4, r5, pc}\n", STUB_IG_INPUT_INT))
 
     stubs = {
         "forge_mem_getMainTextAddr": STUB_MAIN,
@@ -314,6 +334,7 @@ def main() -> int:
         "igSliderInt": STUB_IG_SLIDER,
         "igTextUnformatted": STUB_IG_TEXT_UNF,
         "igSpacing": STUB_IG_SPACING,
+        "igInputInt": STUB_IG_INPUT_INT,
     }
     for offset, name in dynamic_imports(elf).items():
         mu.mem_write(PLUGIN_BASE + offset, struct.pack("<I", stubs[name]))
@@ -657,14 +678,18 @@ def main() -> int:
 
     # Forge menu "Plugin UI": the slider sets the main movement speed (percent).
     w32(RECORD + REC_MENU_SLIDER_VALUE, 200)
+    w32(RECORD + REC_MENU_INPUT_VALUE, 0)
     before_slider = r32(RECORD + REC_MENU_SLIDER_CALLS)
+    before_input = r32(RECORD + REC_MENU_INPUT_CALLS)
     call(mu, PLUGIN_BASE + sym["forge_onImGuiRender"])
-    check("Forge menu draws the movement slider with range 100..300",
+    check("Forge menu draws the movement slider (100..500) and custom input",
           r32(RECORD + REC_MENU_SLIDER_CALLS) == before_slider + 1 and
           r32(RECORD + REC_MENU_SLIDER_MIN) == 100 and
-          r32(RECORD + REC_MENU_SLIDER_MAX) == 300,
+          r32(RECORD + REC_MENU_SLIDER_MAX) == 500 and
+          r32(RECORD + REC_MENU_INPUT_CALLS) == before_input + 1,
           f"calls={r32(RECORD + REC_MENU_SLIDER_CALLS)} "
-          f"min={r32(RECORD + REC_MENU_SLIDER_MIN)} max={r32(RECORD + REC_MENU_SLIDER_MAX)}")
+          f"min={r32(RECORD + REC_MENU_SLIDER_MIN)} max={r32(RECORD + REC_MENU_SLIDER_MAX)} "
+          f"input_calls={r32(RECORD + REC_MENU_INPUT_CALLS)}")
     check("Forge menu default is move 2.0 with the existing derived speeds",
           abs(fb(PLUGIN_BASE + sym["g_move_multiplier"]) - 2.0) < 1e-6 and
           abs(fb(PLUGIN_BASE + sym["g_anim_multiplier"]) - 1.2) < 1e-6 and
@@ -677,6 +702,58 @@ def main() -> int:
     check("Forge menu static labels and spacing are drawn",
           r32(RECORD + REC_MENU_TEXT_UNF_CALLS) >= 1 and
           r32(RECORD + REC_MENU_SPACING_CALLS) >= 1)
+
+    # Slider upper bound: 500% (5.0x).
+    w32(RECORD + REC_MENU_SLIDER_VALUE, 500)
+    call(mu, PLUGIN_BASE + sym["forge_onImGuiRender"])
+    check("Forge menu slider 500% derives move 5.0 / animation 1.8 / village 3.0 / air 11/3",
+          r32(PLUGIN_BASE + sym["g_move_percent"]) == 500 and
+          r32(PLUGIN_BASE + sym["g_move_slider_percent"]) == 500 and
+          abs(fb(PLUGIN_BASE + sym["g_move_multiplier"]) - 5.0) < 1e-6 and
+          abs(fb(PLUGIN_BASE + sym["g_anim_multiplier"]) - 1.8) < 1e-6 and
+          abs(fb(PLUGIN_BASE + sym["g_village_target"]) - 3.0) < 1e-6 and
+          abs(fb(PLUGIN_BASE + sym["g_air_multiplier"]) - (11.0 / 3.0)) < 1e-5,
+          f"move={fb(PLUGIN_BASE + sym['g_move_multiplier'])} "
+          f"anim={fb(PLUGIN_BASE + sym['g_anim_multiplier'])} "
+          f"village={fb(PLUGIN_BASE + sym['g_village_target'])} "
+          f"air={fb(PLUGIN_BASE + sym['g_air_multiplier'])}")
+
+    # Custom input can go beyond the slider maximum: 800% = 8.0x.
+    w32(RECORD + REC_MENU_INPUT_VALUE, 800)
+    call(mu, PLUGIN_BASE + sym["forge_onImGuiRender"])
+    check("Forge menu input accepts 800% beyond the 500% slider",
+          r32(PLUGIN_BASE + sym["g_move_percent"]) == 800 and
+          abs(fb(PLUGIN_BASE + sym["g_move_multiplier"]) - 8.0) < 1e-6 and
+          abs(fb(PLUGIN_BASE + sym["g_anim_multiplier"]) - 2.4) < 1e-6 and
+          abs(fb(PLUGIN_BASE + sym["g_village_target"]) - 4.5) < 1e-6 and
+          abs(fb(PLUGIN_BASE + sym["g_air_multiplier"]) - (17.0 / 3.0)) < 1e-5,
+          f"percent={r32(PLUGIN_BASE + sym['g_move_percent'])} "
+          f"anim={fb(PLUGIN_BASE + sym['g_anim_multiplier'])} "
+          f"village={fb(PLUGIN_BASE + sym['g_village_target'])} "
+          f"air={fb(PLUGIN_BASE + sym['g_air_multiplier'])}")
+    w32(RECORD + REC_MENU_INPUT_VALUE, 0)
+    call(mu, PLUGIN_BASE + sym["forge_onImGuiRender"])
+    check("custom 800% stays authoritative while the slider thumb stays at 500",
+          r32(PLUGIN_BASE + sym["g_move_percent"]) == 800 and
+          r32(PLUGIN_BASE + sym["g_move_slider_percent"]) == 500 and
+          abs(fb(PLUGIN_BASE + sym["g_move_multiplier"]) - 8.0) < 1e-6)
+
+    # Custom input is clamped to 100%..1000%.
+    w32(RECORD + REC_MENU_INPUT_VALUE, 2000)
+    call(mu, PLUGIN_BASE + sym["forge_onImGuiRender"])
+    check("custom input above 1000% clamps to 1000%",
+          r32(PLUGIN_BASE + sym["g_move_percent"]) == 1000 and
+          abs(fb(PLUGIN_BASE + sym["g_move_multiplier"]) - 10.0) < 1e-6 and
+          abs(fb(PLUGIN_BASE + sym["g_anim_multiplier"]) - 2.8) < 1e-6,
+          f"percent={r32(PLUGIN_BASE + sym['g_move_percent'])} "
+          f"anim={fb(PLUGIN_BASE + sym['g_anim_multiplier'])}")
+    w32(RECORD + REC_MENU_INPUT_VALUE, 50)
+    call(mu, PLUGIN_BASE + sym["forge_onImGuiRender"])
+    check("custom input below 100% clamps to 100% (vanilla)",
+          r32(PLUGIN_BASE + sym["g_move_percent"]) == 100 and
+          abs(fb(PLUGIN_BASE + sym["g_move_multiplier"]) - 1.0) < 1e-6 and
+          abs(fb(PLUGIN_BASE + sym["g_anim_multiplier"]) - 1.0) < 1e-6)
+    w32(RECORD + REC_MENU_INPUT_VALUE, 0)
 
     # 100% = vanilla for every derived sprint-chain speed.
     w32(RECORD + REC_MENU_SLIDER_VALUE, 100)
