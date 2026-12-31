@@ -655,57 +655,141 @@ def main() -> int:
     ok, got = rate(PLAYER, 1.25)
     check("safe again after monster cleared", ok and abs(got - 1.5) < 1e-6, str(got))
 
-    # Forge menu "Plugin UI": the animation speed slider is kept in percent.
-    w32(RECORD + REC_MENU_SLIDER_VALUE, 120)
+    # Forge menu "Plugin UI": the slider sets the main movement speed (percent).
+    w32(RECORD + REC_MENU_SLIDER_VALUE, 200)
     before_slider = r32(RECORD + REC_MENU_SLIDER_CALLS)
     call(mu, PLUGIN_BASE + sym["forge_onImGuiRender"])
-    check("Forge menu draws the animation slider with range 100..200",
+    check("Forge menu draws the movement slider with range 100..300",
           r32(RECORD + REC_MENU_SLIDER_CALLS) == before_slider + 1 and
           r32(RECORD + REC_MENU_SLIDER_MIN) == 100 and
-          r32(RECORD + REC_MENU_SLIDER_MAX) == 200,
+          r32(RECORD + REC_MENU_SLIDER_MAX) == 300,
           f"calls={r32(RECORD + REC_MENU_SLIDER_CALLS)} "
           f"min={r32(RECORD + REC_MENU_SLIDER_MIN)} max={r32(RECORD + REC_MENU_SLIDER_MAX)}")
-    check("Forge menu default animation multiplier is 1.2 (120%)",
-          abs(fb(PLUGIN_BASE + sym["g_anim_multiplier"]) - 1.2) < 1e-6,
-          str(fb(PLUGIN_BASE + sym["g_anim_multiplier"])))
+    check("Forge menu default is move 2.0 with the existing derived speeds",
+          abs(fb(PLUGIN_BASE + sym["g_move_multiplier"]) - 2.0) < 1e-6 and
+          abs(fb(PLUGIN_BASE + sym["g_anim_multiplier"]) - 1.2) < 1e-6 and
+          abs(fb(PLUGIN_BASE + sym["g_village_target"]) - 1.5) < 1e-6 and
+          abs(fb(PLUGIN_BASE + sym["g_air_multiplier"]) - (5.0 / 3.0)) < 1e-5,
+          f"move={fb(PLUGIN_BASE + sym['g_move_multiplier'])} "
+          f"anim={fb(PLUGIN_BASE + sym['g_anim_multiplier'])} "
+          f"village={fb(PLUGIN_BASE + sym['g_village_target'])} "
+          f"air={fb(PLUGIN_BASE + sym['g_air_multiplier'])}")
     check("Forge menu static labels and spacing are drawn",
           r32(RECORD + REC_MENU_TEXT_UNF_CALLS) >= 1 and
           r32(RECORD + REC_MENU_SPACING_CALLS) >= 1)
 
-    # Move the slider to 140%: flat and slope targets both run at x1.4.
-    w32(RECORD + REC_MENU_SLIDER_VALUE, 140)
+    # 100% = vanilla for every derived sprint-chain speed.
+    w32(RECORD + REC_MENU_SLIDER_VALUE, 100)
     call(mu, PLUGIN_BASE + sym["forge_onImGuiRender"])
-    check("Forge menu slider change updates runtime multiplier to 1.4",
-          r32(PLUGIN_BASE + sym["g_anim_percent"]) == 140 and
-          abs(fb(PLUGIN_BASE + sym["g_anim_multiplier"]) - 1.4) < 1e-6,
-          f"percent={r32(PLUGIN_BASE + sym['g_anim_percent'])} "
-          f"mult={fb(PLUGIN_BASE + sym['g_anim_multiplier'])}")
+    check("Forge menu 100% gives vanilla move/animation/village/air",
+          r32(PLUGIN_BASE + sym["g_move_percent"]) == 100 and
+          abs(fb(PLUGIN_BASE + sym["g_move_multiplier"]) - 1.0) < 1e-6 and
+          abs(fb(PLUGIN_BASE + sym["g_anim_multiplier"]) - 1.0) < 1e-6 and
+          abs(fb(PLUGIN_BASE + sym["g_village_target"]) - 1.0) < 1e-6 and
+          abs(fb(PLUGIN_BASE + sym["g_air_multiplier"]) - 1.0) < 1e-6,
+          f"move={fb(PLUGIN_BASE + sym['g_move_multiplier'])} "
+          f"anim={fb(PLUGIN_BASE + sym['g_anim_multiplier'])}")
+    update()
+    rate(PLAYER, 1.25)
     ok, got = rate(PLAYER, 1.25)
-    check("menu 140%: flat sprint animation target is 1.25 x 1.4 = 1.75",
-          ok and abs(got - 1.75) < 1e-5, str(got))
-    ok, got = rate2(PLAYER, 1.25)
-    check("menu 140%: second motion slot gets the same target (1.75)",
-          ok and abs(got - 1.75) < 1e-5, str(got))
+    check("menu 100%: task sprint animation target is vanilla 1.25",
+          ok and abs(got - 1.25) < 1e-5, str(got))
     ok, mx, mz = root(PLAYER)
-    expected_menu_flat = 2.0 * 1.25 / (1.25 * 1.4)
-    check("menu 140%: flat ground delta compensation keeps total speed 2x",
+    check("menu 100%: task sprint root displacement is not boosted (1.0x)",
+          ok and abs(mx - 1.0) < 1e-5 and abs(mz - 1.0) < 1e-5,
+          f"{mx:.5f}, {mz:.5f}")
+
+    # 250% = move 2.5, animation 1.3, village 1.75, dune crest 2.0.
+    w32(RECORD + REC_MENU_SLIDER_VALUE, 250)
+    call(mu, PLUGIN_BASE + sym["forge_onImGuiRender"])
+    check("Forge menu 250% derives move/animation/village/air",
+          r32(PLUGIN_BASE + sym["g_move_percent"]) == 250 and
+          abs(fb(PLUGIN_BASE + sym["g_move_multiplier"]) - 2.5) < 1e-6 and
+          abs(fb(PLUGIN_BASE + sym["g_anim_multiplier"]) - 1.3) < 1e-6 and
+          abs(fb(PLUGIN_BASE + sym["g_village_target"]) - 1.75) < 1e-6 and
+          abs(fb(PLUGIN_BASE + sym["g_air_multiplier"]) - 2.0) < 1e-6,
+          f"move={fb(PLUGIN_BASE + sym['g_move_multiplier'])} "
+          f"anim={fb(PLUGIN_BASE + sym['g_anim_multiplier'])} "
+          f"village={fb(PLUGIN_BASE + sym['g_village_target'])} "
+          f"air={fb(PLUGIN_BASE + sym['g_air_multiplier'])}")
+    before = r32(RECORD + REC_RATE_CALLS)
+    update()
+    check("menu 250%: onUpdate re-applies the stored rate and sets sprint target 2.5",
+          r32(RECORD + REC_RATE_CALLS) > before and
+          abs(fb(PLUGIN_BASE + sym["g_sprint_target"]) - 2.5) < 1e-6,
+          f"calls={r32(RECORD + REC_RATE_CALLS)} target={fb(PLUGIN_BASE + sym['g_sprint_target'])}")
+
+    ok, got = rate(PLAYER, 1.25)
+    check("menu 250%: flat sprint animation target is 1.25 x 1.3 = 1.625",
+          ok and abs(got - 1.625) < 1e-5, str(got))
+    ok, got = rate2(PLAYER, 1.25)
+    check("menu 250%: second motion slot gets the same target (1.625)",
+          ok and abs(got - 1.625) < 1e-5, str(got))
+    ok, mx, mz = root(PLAYER)
+    expected_menu_flat = 2.5 * 1.25 / (1.25 * 1.3)
+    check("menu 250%: flat ground delta compensation makes total speed 2.5x",
           ok and abs(mx - expected_menu_flat) < 1e-5 and abs(mz - expected_menu_flat) < 1e-5,
           f"{mx:.5f}, {mz:.5f}")
     ok, got = rate(PLAYER, 1.4)
-    check("menu 140%: downhill rate 1.4 keeps the flat animation target (1.75)",
-          ok and abs(got - 1.75) < 1e-5, str(got))
+    check("menu 250%: downhill rate 1.4 keeps the flat animation target (1.625)",
+          ok and abs(got - 1.625) < 1e-5, str(got))
     ok, mx, mz = root(PLAYER)
-    expected_menu_downhill = 2.0 * 1.4 / (1.25 * 1.4)
-    check("menu 140%: downhill ground delta compensation keeps total speed 2x",
+    expected_menu_downhill = 2.5 * 1.4 / (1.25 * 1.3)
+    check("menu 250%: downhill ground delta compensation makes total speed 2.5x",
           ok and abs(mx - expected_menu_downhill) < 1e-5 and abs(mz - expected_menu_downhill) < 1e-5,
           f"{mx:.5f}, {mz:.5f}")
 
+    # Village at 250%: derived move 1.75, animation stays proportional (1.3).
+    w32(PLAYER + 0x13C8, 1)
+    w16(PLAYER + 0x2506, 2)
+    w16(PLAYER + 0x250A, 0x03EA)
+    update()
+    ok, got = rate(PLAYER, 1.25)
+    check("menu 250%: village animation target is 1.25 x 1.3 = 1.625",
+          ok and abs(got - 1.625) < 1e-5, str(got))
+    ok, got = rate2(PLAYER, 1.25)
+    check("menu 250%: village second slot gets the same target (1.625)",
+          ok and abs(got - 1.625) < 1e-5, str(got))
+    ok, mx, mz = root(PLAYER)
+    expected_menu_village = 1.75 * 1.25 / (1.25 * 1.3)
+    check("menu 250%: village sprint total displacement is the derived 1.75x",
+          ok and abs(mx - expected_menu_village) < 1e-5 and abs(mz - expected_menu_village) < 1e-5,
+          f"{mx:.5f}, {mz:.5f}")
+    w32(PLAYER + 0x13C8, 0)
+    w16(PLAYER + 0x2506, 2)
+    w16(PLAYER + 0x250A, 0x02)
+    update()
+
+    # Dune-crest air travel at 250%: derived 2.0x horizontal.
+    w16(PLAYER + 0x2506, 4)
+    w16(PLAYER + 0x250A, 0)
+    wf(PLAYER + 0x40, 0.0)
+    wf(PLAYER + 0x48, 0.0)
+    update()
+    wf(PLAYER + 0x40, 1.0)
+    wf(PLAYER + 0x48, 1.0)
+    update()
+    check("menu 250%: dune-crest air displacement is the derived 2.0x",
+          abs(fb(PLAYER + 0x40) - 2.0) < 1e-5 and abs(fb(PLAYER + 0x48) - 2.0) < 1e-5,
+          f"{fb(PLAYER + 0x40):.5f}, {fb(PLAYER + 0x48):.5f}")
+    w16(PLAYER + 0x2506, 2)
+    w16(PLAYER + 0x250A, 0x02)
+    wf(PLAYER + 0x40, 0.0)
+    wf(PLAYER + 0x48, 0.0)
+    update()
+    update()
+    rate(PLAYER, 1.25)
+
     # Back to the default for the remaining tests.
-    w32(RECORD + REC_MENU_SLIDER_VALUE, 120)
+    w32(RECORD + REC_MENU_SLIDER_VALUE, 200)
     call(mu, PLUGIN_BASE + sym["forge_onImGuiRender"])
-    check("Forge menu reset to 120 restores multiplier 1.2",
-          r32(PLUGIN_BASE + sym["g_anim_percent"]) == 120 and
-          abs(fb(PLUGIN_BASE + sym["g_anim_multiplier"]) - 1.2) < 1e-6)
+    check("Forge menu reset to 200 restores move 2.0 / animation 1.2 / village 1.5 / air 5/3",
+          r32(PLUGIN_BASE + sym["g_move_percent"]) == 200 and
+          abs(fb(PLUGIN_BASE + sym["g_move_multiplier"]) - 2.0) < 1e-6 and
+          abs(fb(PLUGIN_BASE + sym["g_anim_multiplier"]) - 1.2) < 1e-6 and
+          abs(fb(PLUGIN_BASE + sym["g_village_target"]) - 1.5) < 1e-6 and
+          abs(fb(PLUGIN_BASE + sym["g_air_multiplier"]) - (5.0 / 3.0)) < 1e-5)
+    update()
     rate(PLAYER, 1.25)
 
     # Climb: all climbing states seen in the 2026-12-28 logs.

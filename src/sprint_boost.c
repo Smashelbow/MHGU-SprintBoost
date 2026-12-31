@@ -8,12 +8,13 @@
  *   - the hunter is actually in the normal sheathed sprint action (0002:0002);
  *   - no living large monster in the hunter's area has noticed or aggroed
  *     this hunter.
- * Then the sprint moves at x2 in a quest (x1.5 in a village), its animation
- * runs at x1.2 with the animation target pinned to the flat-ground base rate
- * (slopes do not speed it up; ground displacement is compensated to keep the
- * total travel target), the airborne phase after a crest moves horizontally
- * at x(5/3), and the stamina lost between frames while that sprint continues
- * is put back.
+ * The Forge menu sets the main movement multiplier (default x2 in a quest).
+ * Village travel, animation, slope animation, dune-crest air travel and
+ * step-down travel are derived from it (default: x1.5, x1.2, x1.2, x5/3 and
+ * the mode's move multiplier).  The animation target is pinned to the
+ * flat-ground base rate so slopes do not speed it up, ground displacement is
+ * compensated to keep the total travel target, and the stamina lost between
+ * frames while that sprint continues is put back.
  *
  * Climb enhancement: in a quest, while no large monster notices or aggroes
  * the hunter (out of combat), a vertical B-button climb jump gets its
@@ -145,20 +146,25 @@ extern void igSpacing(void);
 /* Vertical B jump/burst displacement multiplier (horizontal stays original). */
 #define CLIMB_JUMP_DISTANCE_MULTIPLIER 3.0f
 #define CLIMB_BURST_FRAMES          15u
-#define ANIMATION_PERCENT_DEFAULT 120
-#define ANIMATION_PERCENT_MIN     100
-#define ANIMATION_PERCENT_MAX     200
+#define MOVE_PERCENT_DEFAULT      200
+#define MOVE_PERCENT_MIN          100
+#define MOVE_PERCENT_MAX          300
 #define FLAT_SPRINT_BASE_RATE  1.25f  /* flat-ground sprint base seen in traces (+0x14B0) */
-#define AIR_SPEED_MULTIPLIER   (5.0f / 3.0f)  /* dune crest: kept at the confirmed ~1.67x */
+#define ANIMATION_RATE_MULTIPLIER 1.2f  /* at default MOVE_PERCENT_DEFAULT */
+#define AIR_SPEED_MULTIPLIER   (5.0f / 3.0f)  /* dune crest: at default MOVE_PERCENT_DEFAULT */
 /*
- * Animation runs at the user-selectable multiplier (default 1.2x).  The remaining
- * movement multiplier is applied around the player's per-frame motion
+ * The Forge menu selects the movement multiplier (default 2.0x, 100%-300%).
+ * Animation, village, dune-crest and step-down multipliers are derived from
+ * it by linear interpolation between vanilla (100% = all original speed) and
+ * the current default (200% = move 2.0, animation 1.2, village 1.5, dune
+ * crest 5/3, step-down = move).  The movement target is applied around the
+ * player's per-frame motion
  * evaluator (main+0x954A68): it writes position at player+0x40/+0x44/+0x48
- * from root motion.  We let it run at 1.2x, then scale the horizontal delta
- * it just produced by g_sprint_target/g_anim_multiplier, giving g_sprint_target travel
- * (quest 2x, village 1.5x) with the selected animation multiplier.
+ * from root motion.  We let it run at the derived animation rate, then scale
+ * the horizontal delta it just produced by g_sprint_target/g_anim_multiplier,
+ * giving g_sprint_target travel.
  */
-#define ROOT_MOTION_BOOST (SPRINT_MULTIPLIER / 1.2f)
+#define ROOT_MOTION_BOOST (SPRINT_MULTIPLIER / ANIMATION_RATE_MULTIPLIER)
 
 enum {
     LOG_DEBUG = 0,
@@ -197,10 +203,17 @@ static float g_step_prev_x;
 static float g_step_prev_z;
 static float g_sprint_target = SPRINT_MULTIPLIER;
 
-/* Forge Plugin UI setting: animation speed in percent (100 = original, 120 = 1.2x). */
-static int g_anim_percent = ANIMATION_PERCENT_DEFAULT;
-static float g_anim_multiplier = 1.2f;
-static int g_anim_applied_percent = ANIMATION_PERCENT_DEFAULT;
+/*
+ * Forge Plugin UI setting: main movement speed in percent (200 = 2.0x).
+ * The other sprint speeds below are derived from it (see update_derived_speeds).
+ * At the defaults the derived values equal the original constants above.
+ */
+static int g_move_percent = MOVE_PERCENT_DEFAULT;
+static int g_move_applied_percent = MOVE_PERCENT_DEFAULT;
+static float g_move_multiplier = SPRINT_MULTIPLIER;
+static float g_anim_multiplier = ANIMATION_RATE_MULTIPLIER;
+static float g_village_target = VILLAGE_SPRINT_MULTIPLIER;
+static float g_air_multiplier = AIR_SPEED_MULTIPLIER;
 
 /* State of the latest SetMotionRate call for the local hunter's sprint. */
 static u32 g_rate_hunter;
@@ -209,7 +222,7 @@ static bool g_rate_tracked;
 static bool g_rate_scaled;
 static float g_motion_delta_boost = ROOT_MOTION_BOOST;
 /* Slot 1 (the slope-corrective locomotion layer) uses the same animation factor. */
-static float g_anim_factor = 1.2f;
+static float g_anim_factor = ANIMATION_RATE_MULTIPLIER;
 static u32 g_rate2_hunter;
 static float g_rate2_base;
 static bool g_rate2_tracked;
@@ -731,6 +744,30 @@ static void update_climb_stamina(u32 hunter, u32 slot, bool active)
     g_climb_stamina_tracked = true;
 }
 
+/*
+ * Derive every sprint-chain speed from the one Forge-menu movement value.
+ * 100% is vanilla for all of them, 200% (default) reproduces the current
+ * tuning exactly, and other values continue linearly:
+ *   animation = 1.0 + 0.2 * (move - 1)    (2.0 -> 1.2, 2.5 -> 1.3)
+ *   village   = 1.0 + 0.5 * (move - 1)    (2.0 -> 1.5)
+ *   dune air  = 1.0 + (2/3) * (move - 1)  (2.0 -> 5/3)
+ * Step-down uses the same target as the flat sprint of its mode.  Climbing
+ * is a separate system and stays fixed (3x jump, original animation).
+ */
+static void update_derived_speeds(void)
+{
+    if (g_move_percent < MOVE_PERCENT_MIN)
+        g_move_percent = MOVE_PERCENT_MIN;
+    if (g_move_percent > MOVE_PERCENT_MAX)
+        g_move_percent = MOVE_PERCENT_MAX;
+    float move = (float)g_move_percent * 0.01f;
+    float t = (move - 1.0f) / (SPRINT_MULTIPLIER - 1.0f);
+    g_move_multiplier = move;
+    g_anim_multiplier = 1.0f + (ANIMATION_RATE_MULTIPLIER - 1.0f) * t;
+    g_village_target = 1.0f + (VILLAGE_SPRINT_MULTIPLIER - 1.0f) * t;
+    g_air_multiplier = 1.0f + (AIR_SPEED_MULTIPLIER - 1.0f) * t;
+}
+
 EXPORT void forge_onLoad(ForgePluginInfo *p)
 {
     if (!p)
@@ -759,10 +796,11 @@ EXPORT void forge_onInit(void)
      * after a real local hunter in quest or village mode has been found.
      */
     forge_log(LOG_INFO,
-              "[sprint-boost] armed: will install rate0 main+0x%x + rate1 main+0x%x + motion main+0x%x hooks after entering quest/village; move x%.1f, village x%.1f, animation x%.1f, climbjump x%.1f",
+              "[sprint-boost] armed: will install rate0 main+0x%x + rate1 main+0x%x + motion main+0x%x hooks after entering quest/village; move x%.2f, village x%.2f, animation x%.2f, air x%.2f, climbjump x%.2f",
               OFF_SET_MOTION_RATE, OFF_SET_MOTION_RATE2, OFF_MOTION_UPDATE,
-              (double)SPRINT_MULTIPLIER, (double)VILLAGE_SPRINT_MULTIPLIER,
+              (double)g_move_multiplier, (double)g_village_target,
               (double)g_anim_multiplier,
+              (double)g_air_multiplier,
               (double)CLIMB_JUMP_DISTANCE_MULTIPLIER);
 }
 
@@ -820,11 +858,12 @@ EXPORT void forge_onUpdate(float dt)
             return;
         }
         forge_log(LOG_INFO,
-                  "[sprint-boost] installed for quest/village: rate0 main+0x%x orig 0x%08x, rate1 main+0x%x orig 0x%08x, motion main+0x%x orig 0x%08x, move x%.1f, village x%.1f, animation x%.1f, climbjump x%.1f",
+                  "[sprint-boost] installed for quest/village: rate0 main+0x%x orig 0x%08x, rate1 main+0x%x orig 0x%08x, motion main+0x%x orig 0x%08x, move x%.2f, village x%.2f, animation x%.2f, air x%.2f, climbjump x%.2f",
                   OFF_SET_MOTION_RATE, original, OFF_SET_MOTION_RATE2, original2,
                   OFF_MOTION_UPDATE, motion_original,
-                  (double)SPRINT_MULTIPLIER, (double)VILLAGE_SPRINT_MULTIPLIER,
+                  (double)g_move_multiplier, (double)g_village_target,
                   (double)g_anim_multiplier,
+                  (double)g_air_multiplier,
                   (double)CLIMB_JUMP_DISTANCE_MULTIPLIER);
     }
     if (!g_rate_hook.original || !g_rate2_hook.original || !g_motion_hook.original)
@@ -836,7 +875,7 @@ EXPORT void forge_onUpdate(float dt)
     bool in_quest = hunter != 0u && slot < 4u && mode == 0u;
     bool in_village = hunter != 0u && slot < 4u && mode == 1u;
     bool hunter_ready = in_quest || in_village;
-    g_sprint_target = in_village ? VILLAGE_SPRINT_MULTIPLIER : SPRINT_MULTIPLIER;
+    g_sprint_target = in_village ? g_village_target : g_move_multiplier;
     bool monster_aware = false;
     if (hunter_ready) {
         if (in_quest) {
@@ -923,7 +962,7 @@ EXPORT void forge_onUpdate(float dt)
     if (!g_have_state || active != g_active || hunter != g_active_hunter) {
         if (active) {
             forge_log(LOG_INFO,
-                      "[sprint-boost] ON: hunter=%08x slot=%u action=%04x:%04x area=%u large_monsters=%u -> move x%.1f, animation x%.1f, stamina free",
+                      "[sprint-boost] ON: hunter=%08x slot=%u action=%04x:%04x area=%u large_monsters=%u -> move x%.2f, animation x%.2f, stamina free",
                       hunter, slot, act_group, act_no,
                       read8(hunter + PL_AREA), g_diag_monsters,
                       (double)g_sprint_target, (double)g_anim_multiplier);
@@ -1009,8 +1048,8 @@ EXPORT void forge_onUpdate(float dt)
             float dz = cz - g_air_prev_z;
             if (dx > -200.0f && dx < 200.0f && dz > -200.0f && dz < 200.0f) {
 /* Air velocity is independent of the 1.2x animation clock. */
-                cx = g_air_prev_x + dx * AIR_SPEED_MULTIPLIER;
-                cz = g_air_prev_z + dz * AIR_SPEED_MULTIPLIER;
+                cx = g_air_prev_x + dx * g_air_multiplier;
+                cz = g_air_prev_z + dz * g_air_multiplier;
                 write_float(hunter + 0x40u, cx);
                 write_float(hunter + 0x48u, cz);
             }
@@ -1158,9 +1197,9 @@ EXPORT void forge_onUpdate(float dt)
     }
 
     bool rate_state = hunter_ready && action_is_boosted(act_group, act_no);
-    bool anim_changed = g_anim_percent != g_anim_applied_percent;
-    if (anim_changed)
-        g_anim_applied_percent = g_anim_percent;
+    bool speed_changed = g_move_percent != g_move_applied_percent;
+    if (speed_changed)
+        g_move_applied_percent = g_move_percent;
 
     if (!rate_state) {
         /* The next sprint will establish a fresh base rate. */
@@ -1174,7 +1213,7 @@ EXPORT void forge_onUpdate(float dt)
              * The game may not call SetMotionRate again while a motion keeps
              * playing, so apply a gate change here with the game's last base rate.
              */
-            if (active != g_rate_scaled || (active && anim_changed)) {
+            if (active != g_rate_scaled || (active && speed_changed)) {
                 if (active)
                     call_motion_rate_scaled(hunter, g_rate_base, action_is_sprint(act_group, act_no));
                 else
@@ -1188,7 +1227,7 @@ EXPORT void forge_onUpdate(float dt)
              * active state; otherwise it would stay at the boosted rate after
              * a monster notices the hunter while the sprint continues.
              */
-            if (active != g_rate2_scaled || (active && anim_changed)) {
+            if (active != g_rate2_scaled || (active && speed_changed)) {
                 if (active)
                     call_motion_rate2_scaled(hunter, g_rate2_base);
                 else
@@ -1212,25 +1251,23 @@ EXPORT void forge_onUpdate(float dt)
  */
 EXPORT void forge_onImGuiRender(void)
 {
-    int before = g_anim_percent;
+    int before = g_move_percent;
 
     igSpacing();
-    igTextUnformatted("SprintBoost - animation speed", 0);
-    igSliderInt("Animation speed", &g_anim_percent,
-                ANIMATION_PERCENT_MIN, ANIMATION_PERCENT_MAX, "%d%%", 0);
-    igTextUnformatted("100% = original animation, 120% = 1.2x.", 0);
-    igTextUnformatted("Movement speed is not changed.", 0);
-    igTextUnformatted("Applies immediately to sprint, slopes, air and landing.", 0);
-    igTextUnformatted("Resets to 120% when the game restarts.", 0);
+    igTextUnformatted("SprintBoost - movement speed", 0);
+    igSliderInt("Movement speed", &g_move_percent,
+                MOVE_PERCENT_MIN, MOVE_PERCENT_MAX, "%d%%", 0);
+    igTextUnformatted("200% = x2.0 sprint movement (default).", 0);
+    igTextUnformatted("Animation follows: 200% -> x1.2, 250% -> x1.3.", 0);
+    igTextUnformatted("Village and dune-crest speeds also follow automatically.", 0);
+    igTextUnformatted("Climb jump stays x3 (not affected).", 0);
+    igTextUnformatted("Resets to 200% when the game restarts.", 0);
 
-    if (g_anim_percent != before) {
-        if (g_anim_percent < ANIMATION_PERCENT_MIN)
-            g_anim_percent = ANIMATION_PERCENT_MIN;
-        if (g_anim_percent > ANIMATION_PERCENT_MAX)
-            g_anim_percent = ANIMATION_PERCENT_MAX;
-        g_anim_multiplier = (float)g_anim_percent * 0.01f;
+    if (g_move_percent != before) {
+        update_derived_speeds();
         forge_log(LOG_INFO,
-                  "[sprint-boost] animation speed set to %d%% (x%.2f)",
-                  g_anim_percent, (double)g_anim_multiplier);
+                  "[sprint-boost] movement speed set to %d%% (move x%.2f, animation x%.2f, village x%.2f, air x%.2f)",
+                  g_move_percent, (double)g_move_multiplier, (double)g_anim_multiplier,
+                  (double)g_village_target, (double)g_air_multiplier);
     }
 }

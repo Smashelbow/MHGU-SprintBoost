@@ -1,12 +1,12 @@
 # MHGU-SprintBoost
 
-Monster Hunter Generations Ultimate / XX (MHGU) 1.4.0 的 Forge 插件：强化收刀奔跑与攀爬，并在 **Forge 菜单 → Plugin UI** 中提供动画速度滑块。
+Monster Hunter Generations Ultimate / XX (MHGU) 1.4.0 的 Forge 插件：强化收刀奔跑与攀爬，并在 **Forge 菜单 → Plugin UI** 中提供移动速度滑块；动画、村庄、沙丘、下台阶等速度按现有关系自动匹配。
 
 - 游戏：Monster Hunter GU / XX 1.4.0
 - 运行环境：Android Recomp / PC Recomp（Forge 2.0.0 ABI）
 - 插件显示名：`SprintBoost`
 - Mod / 安装文件夹：`SprintBoost`
-- 当前版本：**v1.0.0**
+- 当前版本：**v1.0.1**
 
 - 仓库：<https://github.com/Smashelbow/MHGU-SprintBoost>
 - 最新 Release：<https://github.com/Smashelbow/MHGU-SprintBoost/releases/latest>
@@ -26,17 +26,17 @@ Monster Hunter Generations Ultimate / XX (MHGU) 1.4.0 的 Forge 插件：强化�
 
 效果：
 
-- **代表性移速**：任务中奔跑位移为原来的 **2 倍**；村庄中为原来的 **1.5 倍**；
-- **动画速度**：默认 **1.2 倍**，可在 Forge 菜单中调整（100%–200%，见下文）；
+- **移动速度**：默认任务中奔跑位移 **2 倍**、村庄 **1.5 倍**；可在 Forge 菜单的 **Movement speed** 滑块统一调整（100%–300%，默认 200%，见下文）；
+- **其他速度自动匹配**：动画、村庄、沙丘腾空、下台阶等按移动速度按现有关系推导（默认动画 1.2 倍，见下文）；
 - **无限耐力**：加速奔跑期间，每帧被扣掉的耐力会立即补回；
 - **坡度不额外加快动画**：上坡/下坡动画固定跟随平地动画目标，不再比平地快；
 - **冲刺惯性链**：跨沙丘/台阶时的腾空 `0004:0000` / `0004:0003`、落地滑步 `0002:0015` / `0002:0016` / `0002:0017`、下台阶 `0001:0004` / `0002:000c` 会继承冲刺惯性；它们不是同一个动作，但接入同一条冲刺状态链。
 
 其中：
 
-- 沙丘顶部腾空 `0004:0000` / `0004:0003` 的水平位移固定为原来的 **约 1.67 倍**（5/3），只缩放 X/Z，Y 不变；
-- 下台阶 `0001:0004` / `0002:000c` 单独处理，水平位移按与平地一致的 **2 倍**（任务中）缩放；
-- 调整动画速度时，根位移补偿会自动重算，以上移速不受影响。
+- 沙丘顶部腾空 `0004:0000` / `0004:0003` 的水平位移默认 **约 1.67 倍**（5/3，随移动速度推导），只缩放 X/Z，Y 不变；
+- 下台阶 `0001:0004` / `0002:000c` 单独处理，水平位移按与当前模式平地一致的移动倍率缩放（默认任务 2 倍）；
+- 调整移动速度时，动画等派生倍率以及根位移补偿会自动重算，实际总移速始终等于设定的移动倍率（村庄/沙丘/下台阶按各自推导值）。
 
 ### 攀爬（仅任务、脱战）
 
@@ -58,24 +58,37 @@ Monster Hunter Generations Ultimate / XX (MHGU) 1.4.0 的 Forge 插件：强化�
 
 > 排障提示：在有大型怪的地图里测试时，`diag` 若显示 `active=0 (large monster noticing/aggro)` 说明怪物正在注意/仇恨你，此时任何冲刺/腾空/下台阶增强都不会生效；需要等脱战（`large=0` 或 `notice/aggro=0`）后再测。
 
-## Forge 菜单：自己调整动画速度
+## Forge 菜单：自己调整移动速度
 
 1. 打开 **Forge 窗口**：
    - PC Recomp：按 `Insert`；
    - Android Recomp：从游戏设置菜单的 Mods 页打开 Forge 入口。
 2. 展开 **Plugin UI**（插件 UI）。
-3. 找到 **SprintBoost - animation speed**，拖动 **Animation speed** 滑块：
-   - 显示单位是百分比：`100%` = 游戏原速，`120%` = 1.2 倍（默认）；
-   - 范围 `100%`–`200%`，步进 1%；
-   - 拖动立即生效，不用重启（下一帧起重新设置两路动画速率）；
-   - 只改动画速度，不改任务 2 倍 / 村庄 1.5 倍 / 下台阶 2 倍 / 沙丘约 1.67 倍等任何移速。
-4. 每次调整会写入日志：
+3. 找到 **SprintBoost - movement speed**，拖动 **Movement speed** 滑块：
+   - 显示单位是百分比：`100%` = 游戏原速，`200%` = 2.0 倍（默认）；
+   - 范围 `100%`–`300%`，步进 1%；
+   - 拖动立即生效，不用重启（下一帧起重新设置两路动画速率和移动目标）；
+   - 只调主移动速度，其他冲刺速度按以下现有关系自动推导。
+4. 每次调整会写入日志（示例为 250%）：
    ```text
-   [sprint-boost] animation speed set to 140% (x1.40)
+   [sprint-boost] movement speed set to 250% (move x2.50, animation x1.30, village x1.75, air x2.00)
    ```
 
-**注意：滑块设置只在本次运行内有效。** 完全退出游戏再重启后会恢复默认 120%。  
-原因：本插件面向的 Forge 2.0.0 port 没有通用的插件配置存储 API，端口导出的 `forge_fs_*` 只有读取/文件存在性查询；为避免写坏游戏存档，本版不自行写文件持久化。默认值在源码 `ANIMATION_PERCENT_DEFAULT` 中（当前 120）。
+自动推导关系（`100%` 时全部回到原速；`200%` 时就是当前默认手感）：
+
+| 速度 | 公式 | 100% | 200% | 250% | 300% |
+|---|---|---|---|---|---|
+| 任务平地移动 | 滑块值 M | 1.0 | **2.0** | 2.5 | 3.0 |
+| 奔跑/坡度/空中/落地动画 | 1.0 + 0.2 × (M − 1) | 1.0 | **1.2** | 1.3 | 1.4 |
+| 村庄冲刺移动 | 1.0 + 0.5 × (M − 1) | 1.0 | **1.5** | 1.75 | 2.0 |
+| 沙丘顶部腾空水平 | 1.0 + (2/3) × (M − 1) | 1.0 | **约 1.67** | 2.0 | 约 2.33 |
+| 下台阶 | 跟随当前模式的平地移动 | 1.0 | 2.0 / 1.5 | 2.5 / 1.75 | 3.0 / 2.0 |
+
+- 上坡/下坡动画跟随同一动画倍率并固定到平地动画目标，坡度不会额外加快动画；
+- 根位移补偿自动按“目标移动倍率 ÷ 有效动画速率”计算，所以实际总移速等于表中的目标值，动画变快不会额外加速移动；
+- **攀爬是独立系统**：B 上下跳仍固定 3 倍、动画原速，不随移动速度滑块变化；普通攀爬仍原速；
+- 滑块设置只在本次运行内有效，**完全退出游戏再重启会恢复默认 200%**。  
+  原因：本插件面向的 Forge 2.0.0 port 没有通用的插件配置存储 API，端口导出的 `forge_fs_*` 只有读取/文件存在性查询；为避免写坏游戏存档，本版不自行写文件持久化。默认值在源码 `MOVE_PERCENT_DEFAULT` 中（当前 200）。
 
 ## 安装
 
@@ -97,15 +110,15 @@ Monster Hunter Generations Ultimate / XX (MHGU) 1.4.0 的 Forge 插件：强化�
 在游戏目录的 log 里搜索 `sprint-boost`，应看到类似：
 
 ```text
-[sprint-boost] armed: will install rate0 main+0x53a0f8 + rate1 main+0x53a154 + motion main+0x954a68 hooks after entering quest/village; move x2.0, village x1.5, animation x1.2, climbjump x3.0
+[sprint-boost] armed: will install rate0 main+0x53a0f8 + rate1 main+0x53a154 + motion main+0x954a68 hooks after entering quest/village; move x2.00, village x1.50, animation x1.20, air x1.67, climbjump x3.00
 [sprint-boost] control loop running (forge_onUpdate reached)
-[sprint-boost] installed for quest/village: rate0 main+0x53a0f8 orig 0x..., rate1 main+0x53a154 orig 0x..., motion main+0x954a68 orig 0x..., move x2.0, village x1.5, animation x1.2, climbjump x3.0
-[sprint-boost] ON: hunter=... slot=... action=0002:0002 area=... large_monsters=... -> move x2.0, animation x1.2, stamina free
+[sprint-boost] installed for quest/village: rate0 main+0x53a0f8 orig 0x..., rate1 main+0x53a154 orig 0x..., motion main+0x954a68 orig 0x..., move x2.00, village x1.50, animation x1.20, air x1.67, climbjump x3.00
+[sprint-boost] ON: hunter=... slot=... action=0002:0002 area=... large_monsters=... -> move x2.00, animation x1.20, stamina free
 [sprint-boost] diag: hunter=... slot=... mode=... local_flag=... drawn=... action=... R=... large=... aware_id=... aggro=... notice=... -> active=1 (active) jump=0 climbboost=0
 [sprint-boost] trace: action=0002:0002 base0=... ... motions=... m0=4 m1=... pos=x,y,z
 ```
 
-村庄中按 R 奔跑应对应 `action=0002:03ea ... -> move x1.5, animation x1.2, stamina free`。
+村庄中按 R 奔跑应对应 `action=0002:03ea ... -> move x1.50, animation x1.20, stamina free`（默认 200% 时）。
 
 `diag` 每约 5 秒打印一次，列出本地槽位、模式、收刀值、动作号、R 状态、怪物判定、当前是否生效（active）以及原因；`m1=90` 是上坡修正动画层、`m1=91` 是下坡修正动画层。`trace` 在坡道/地面冲刺生效时每约 0.5 秒打印当前动画槽位速率和位置，用于排查。
 
@@ -123,8 +136,8 @@ python test_emulation.py
 ```
 
 - 如果 `zig` 不在 PATH，可以设置环境变量 `ZIG=<zig.exe 路径>`，或设置 `ARM_CC=<arm-none-eabi-gcc 路径>`。
-- 从源码构建出的 NRO 与 Release 中的 `sprint_boost.nro` SHA-256 相同：`a235738e37e355c656427b996d85e261d08628beb80abf01115691d065dbb282`（20,480 字节）。
-- 当前离线测试：**164/164 通过**。测试覆盖三组：基础倍率（平地/上坡/下坡/腾空/落地/下台阶/村庄）、攀爬（普通/横爬/B 跳跃/短爆发/耐力/门控）、Forge 菜单（`igSliderInt` 范围/默认值/修改后动画目标与总移速补偿）。
+- 从源码构建出的 NRO 与 Release 中的 `sprint_boost.nro` SHA-256 相同：`a411fdcbd2cf9a23f170b0108f91cda427c12b02b8507f26a9ce377fceed193f`（20,480 字节）。
+- 当前离线测试：**172/172 通过**。测试覆盖三组：基础倍率（平地/上坡/下坡/腾空/落地/下台阶/村庄）、攀爬（普通/横爬/B 跳跃/短爆发/耐力/门控）、Forge 菜单（`igSliderInt` 范围/默认值/改 100% 与 250% 后的推导移动倍率、动画目标、村庄、沙丘与总移速补偿）。
 - 本仓库的原版工作区版本使用同样的源码和构建参数；发布副本只调整了路径与测试依赖的写法，NRO 哈希保持一致。
 
 ## 仓库结构
@@ -135,7 +148,7 @@ MHGU-SprintBoost/
 ├─ LICENSE                (MIT)
 ├─ .gitignore
 ├─ build.py               (自包含构建脚本)
-├─ test_emulation.py      (164 项离线测试)
+├─ test_emulation.py      (172 项离线测试)
 ├─ requirements-dev.txt   (keystone-engine, unicorn)
 ├─ src/
 │  ├─ sprint_boost.c
@@ -159,8 +172,9 @@ SprintBoost/
 - 只处理本地猎人（`sGameControl + 0x30` 取本地槽位）。
 - 任务与村庄的奔跑强化依赖动作号：任务 `0002:0002`、村庄 `0002:03ea`；不同版本/构建若动作号不同需要重新确认。
 - 为防读档卡死，插件启动时不安装钩子，只在 `forge_onUpdate` 找到真实本地任务/村庄猎人后才安装三个钩子。
-- Forge 菜单滑块是**会话内设置**，重启恢复默认 120%；见上文原因与说明。
-- 菜单标签是英文（`SprintBoost - animation speed` / `Animation speed`），因为 Forge 的 ImGui 字体不含中文；滑块显示为百分比，`120%` 即 1.2 倍。
+- Forge 菜单滑块是**会话内设置**，重启恢复默认 200%；见上文原因与说明。
+- 菜单标签是英文（`SprintBoost - movement speed` / `Movement speed`），因为 Forge 的 ImGui 字体不含中文；滑块显示为百分比，`200%` 即 2.0 倍移动速度。
+- 滑块联动是线性插值关系：100% 时所有派生速度为原速，200% 时对应原有默认值（动画 1.2、村庄 1.5、沙丘约 1.67），继续调高按同一斜率线性外推（如 250% → 移动 2.5 / 动画 1.3 / 村庄 1.75 / 沙丘 2.0）。
 - 本仓库不包含游戏本体、ROM、密钥、NSO 或任何 Capcom 的素材/数据文件。
 
 ## 许可
@@ -170,4 +184,4 @@ Monster Hunter / 怪物猎人系列及相关素材版权归 Capcom 所有；本�
 
 ## English summary
 
-**MHGU-SprintBoost** is a Forge plugin for Monster Hunter Generations Ultimate / XX 1.4.0 on Android / PC Recomp (Forge 2.0.0 ABI). It boosts sheathed sprinting (2x movement in quests, 1.5x in villages, infinite stamina, no extra slope animation speed-up) and vertical climbing jumps (3x displacement, original animation speed). The animation speed multiplier (default 1.2x) is exposed as an **Animation speed** slider (100%–200%) in Forge's **Plugin UI** panel. The slider is session-only and resets to 120% on restart; movement speeds are unaffected by the slider. This repository contains source, build script, offline tests, and the built NRO. No game files are included. MIT-licensed code; Monster Hunter assets belong to Capcom.
+**MHGU-SprintBoost** is a Forge plugin for Monster Hunter Generations Ultimate / XX 1.4.0 on Android / PC Recomp (Forge 2.0.0 ABI). It boosts sheathed sprinting (2x movement in quests, 1.5x in villages, infinite stamina, no extra slope animation speed-up) and vertical climbing jumps (3x displacement, original animation speed). The **Movement speed** slider (100%-300%, default 200% = 2.0x quest sprint movement) is exposed in Forge's **Plugin UI** panel. Animation, village, dune-crest air travel and step-down speeds are derived automatically from it (linear interpolation: 100% = vanilla, 200% = previous defaults: animation 1.2x, village 1.5x, dune crest ~1.67x, downstep = move; 250% gives move 2.5x, animation 1.3x, village 1.75x, dune 2.0x). The slider is session-only and resets to 200% on restart. Climbing stays fixed (3x jump). This repository contains source, build script, offline tests, and the built NRO. No game files are included. MIT-licensed code; Monster Hunter assets belong to Capcom.
