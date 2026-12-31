@@ -43,14 +43,16 @@ REC_ROOT_BLEND1 = 0x11C
 REC_RATE2_CALLS = 0x120
 REC_RATE2_ACTOR = 0x124
 REC_RATE2_BITS = 0x128
-REC_MENU_SLIDER_VALUE = 0x130
+REC_MENU_SLIDER_VALUE = 0x130    # float bits scripted into g_move_value
 REC_MENU_SLIDER_CALLS = 0x134
-REC_MENU_SLIDER_MIN = 0x138
+REC_MENU_SLIDER_MIN = 0x138      # float bits passed to igSliderFloat
 REC_MENU_SLIDER_MAX = 0x13C
 REC_MENU_TEXT_UNF_CALLS = 0x140
 REC_MENU_SPACING_CALLS = 0x144
-REC_MENU_INPUT_VALUE = 0x148
-REC_MENU_INPUT_CALLS = 0x14C
+REC_MENU_CTRL_SEEN = 0x148       # IO.KeyCtrl seen by the slider stub
+REC_MENU_MOUSE_CLICKED = 0x14C
+REC_MENU_MOUSE_HOVER = 0x150
+IO_MIRROR = RECORD + 0x2000      # igGetIO_Nil() stub; KeyCtrl at offset 244
 
 STUB_MAIN = PLUGIN_BASE + 0x8000
 STUB_HOOK = PLUGIN_BASE + 0x8040
@@ -60,9 +62,13 @@ STUB_ORIG_RATE = PLUGIN_BASE + 0x9000
 STUB_ORIG_ROOT = PLUGIN_BASE + 0x9200
 STUB_ORIG_RATE2 = PLUGIN_BASE + 0x9300
 STUB_IG_SLIDER = PLUGIN_BASE + 0x9400
-STUB_IG_TEXT_UNF = PLUGIN_BASE + 0x9440
-STUB_IG_SPACING = PLUGIN_BASE + 0x9480
-STUB_IG_INPUT_INT = PLUGIN_BASE + 0x94C0
+STUB_IG_TEXT_UNF = PLUGIN_BASE + 0x9480
+STUB_IG_SPACING = PLUGIN_BASE + 0x9500
+STUB_IG_IO = PLUGIN_BASE + 0x9580
+STUB_IG_MOUSE_CLICKED = PLUGIN_BASE + 0x9600
+STUB_IG_MOUSE_HOVER = PLUGIN_BASE + 0x9680
+STUB_IG_RECT_MIN = PLUGIN_BASE + 0x9700
+STUB_IG_RECT_MAX = PLUGIN_BASE + 0x9780
 
 ks = Ks(KS_ARCH_ARM, KS_MODE_ARM)
 
@@ -158,6 +164,16 @@ def main() -> int:
     mu.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
     for address, start, stored, mapped, flags in load_segments(elf):
         mu.mem_write(PLUGIN_BASE + address, elf[start:start + stored])
+    # The real Forge loader applies R_ARM_RELATIVE (.rel.dyn) relocations
+    # (the softfp UI reaches shared globals/functions through its GOT).
+    _, rel_names = sections(elf)
+    rel_dyn = rel_names[".rel.dyn"]
+    for j in range(rel_dyn[5] // 8):
+        rel_off, rel_info = struct.unpack_from("<II", elf, rel_dyn[4] + j * 8)
+        if (rel_info & 0xFF) == 23:  # R_ARM_RELATIVE
+            site = PLUGIN_BASE + rel_off
+            rel_val = struct.unpack("<I", mu.mem_read(site, 4))[0]
+            mu.mem_write(site, struct.pack("<I", (rel_val + PLUGIN_BASE) & 0xFFFFFFFF))
 
     def lo(x): return f"#{x & 0xFFFF:#x}"
     def hi(x): return f"#{(x >> 16) & 0xFFFF:#x}"
@@ -279,7 +295,9 @@ def main() -> int:
         "pop {r4, lr}\n"
         "bx lr", STUB_ORIG_ROOT))
 
-    # Forge Plugin UI stubs: igSliderInt writes the scripted percent into *v.
+    # Forge Plugin UI stubs for the softfp UI translation unit.
+    # igSliderFloat(label, float *v, float min, float max, format, flags):
+    # softfp passes the pointer in r1 and the float bits in r2/r3.
     mu.mem_write(STUB_IG_SLIDER, asm(
         "push {r4, r5, lr}\n"
         "mov r4, r1\n"
@@ -290,9 +308,13 @@ def main() -> int:
         "str r0, [r5, #0x134]\n"
         "str r2, [r5, #0x138]\n"
         "str r3, [r5, #0x13C]\n"
+        f"movw r2, {lo(IO_MIRROR)}\n"
+        f"movt r2, {hi(IO_MIRROR)}\n"
+        "ldrb r0, [r2, #196]\n"
+        "str r0, [r5, #0x148]\n"
         "ldr r0, [r5, #0x130]\n"
         "str r0, [r4]\n"
-        "mov r0, #1\n"
+        "mov r0, #0\n"
         "pop {r4, r5, pc}\n", STUB_IG_SLIDER))
     mu.mem_write(STUB_IG_TEXT_UNF, asm(
         f"movw r0, {lo(RECORD)}\n"
@@ -308,33 +330,48 @@ def main() -> int:
         "add r1, r1, #1\n"
         "str r1, [r0, #0x144]\n"
         "bx lr", STUB_IG_SPACING))
-    # igInputInt writes only when REC_MENU_INPUT_VALUE is non-zero, so slider
-    # tests (which leave it zero) are not overwritten by the input field.
-    mu.mem_write(STUB_IG_INPUT_INT, asm(
-        "push {r4, r5, lr}\n"
-        "mov r4, r1\n"
-        f"movw r5, {lo(RECORD)}\n"
-        f"movt r5, {hi(RECORD)}\n"
-        "ldr r0, [r5, #0x14C]\n"
-        "add r0, r0, #1\n"
-        "str r0, [r5, #0x14C]\n"
-        "ldr r0, [r5, #0x148]\n"
-        "cmp r0, #0\n"
-        "beq ig_input_no_write\n"
-        "str r0, [r4]\n"
-        "ig_input_no_write:\n"
-        "mov r0, #0\n"
-        "pop {r4, r5, pc}\n", STUB_IG_INPUT_INT))
+    mu.mem_write(STUB_IG_IO, asm(
+        f"movw r0, {lo(IO_MIRROR)}\n"
+        f"movt r0, {hi(IO_MIRROR)}\n"
+        "bx lr", STUB_IG_IO))
+    mu.mem_write(STUB_IG_MOUSE_CLICKED, asm(
+        f"movw r0, {lo(RECORD)}\n"
+        f"movt r0, {hi(RECORD)}\n"
+        "ldr r0, [r0, #0x14C]\n"
+        "bx lr", STUB_IG_MOUSE_CLICKED))
+    mu.mem_write(STUB_IG_MOUSE_HOVER, asm(
+        f"movw r0, {lo(RECORD)}\n"
+        f"movt r0, {hi(RECORD)}\n"
+        "ldr r0, [r0, #0x150]\n"
+        "bx lr", STUB_IG_MOUSE_HOVER))
+    # igGetItemRectMin/Max use an sret pointer in r0 in Forge's bridge.
+    mu.mem_write(STUB_IG_RECT_MIN, asm(
+        "mov r1, #0\n"
+        "str r1, [r0]\n"
+        "str r1, [r0, #4]\n"
+        "bx lr", STUB_IG_RECT_MIN))
+    mu.mem_write(STUB_IG_RECT_MAX, asm(
+        "movw r1, #0x0000\n"
+        "movt r1, #0x4348\n"
+        "str r1, [r0]\n"
+        "movw r1, #0x0000\n"
+        "movt r1, #0x41a0\n"
+        "str r1, [r0, #4]\n"
+        "bx lr", STUB_IG_RECT_MAX))
 
     stubs = {
         "forge_mem_getMainTextAddr": STUB_MAIN,
         "forge_hook_create": STUB_HOOK,
         "forge_log": STUB_LOG,
         "forge_input_isDown": STUB_INPUT,
-        "igSliderInt": STUB_IG_SLIDER,
+        "igSliderFloat": STUB_IG_SLIDER,
         "igTextUnformatted": STUB_IG_TEXT_UNF,
         "igSpacing": STUB_IG_SPACING,
-        "igInputInt": STUB_IG_INPUT_INT,
+        "igGetIO_Nil": STUB_IG_IO,
+        "igIsMouseClicked_Bool": STUB_IG_MOUSE_CLICKED,
+        "igIsMouseHoveringRect": STUB_IG_MOUSE_HOVER,
+        "igGetItemRectMin": STUB_IG_RECT_MIN,
+        "igGetItemRectMax": STUB_IG_RECT_MAX,
     }
     for offset, name in dynamic_imports(elf).items():
         mu.mem_write(PLUGIN_BASE + offset, struct.pack("<I", stubs[name]))
@@ -676,160 +713,127 @@ def main() -> int:
     ok, got = rate(PLAYER, 1.25)
     check("safe again after monster cleared", ok and abs(got - 1.5) < 1e-6, str(got))
 
-    # Forge menu "Plugin UI": the slider sets the main movement speed (percent).
-    w32(RECORD + REC_MENU_SLIDER_VALUE, 200)
-    w32(RECORD + REC_MENU_INPUT_VALUE, 0)
+    # Forge menu "Plugin UI": one SliderFloat in multiplier units (2.00x).
+    wf(RECORD + REC_MENU_SLIDER_VALUE, 2.0)
+    w32(RECORD + REC_MENU_MOUSE_CLICKED, 0)
+    w32(RECORD + REC_MENU_MOUSE_HOVER, 0)
+    w32(IO_MIRROR + 196, 0)
     before_slider = r32(RECORD + REC_MENU_SLIDER_CALLS)
-    before_input = r32(RECORD + REC_MENU_INPUT_CALLS)
     call(mu, PLUGIN_BASE + sym["forge_onImGuiRender"])
-    check("Forge menu draws the movement slider (100..500) and custom input",
+    check("Forge menu draws one float slider in x units with drag range 1.0..5.0",
           r32(RECORD + REC_MENU_SLIDER_CALLS) == before_slider + 1 and
-          r32(RECORD + REC_MENU_SLIDER_MIN) == 100 and
-          r32(RECORD + REC_MENU_SLIDER_MAX) == 500 and
-          r32(RECORD + REC_MENU_INPUT_CALLS) == before_input + 1,
+          abs(fb(RECORD + REC_MENU_SLIDER_MIN) - 1.0) < 1e-6 and
+          abs(fb(RECORD + REC_MENU_SLIDER_MAX) - 5.0) < 1e-6,
           f"calls={r32(RECORD + REC_MENU_SLIDER_CALLS)} "
-          f"min={r32(RECORD + REC_MENU_SLIDER_MIN)} max={r32(RECORD + REC_MENU_SLIDER_MAX)} "
-          f"input_calls={r32(RECORD + REC_MENU_INPUT_CALLS)}")
-    check("Forge menu default is move 2.0 with the existing derived speeds",
-          abs(fb(PLUGIN_BASE + sym["g_move_multiplier"]) - 2.0) < 1e-6 and
+          f"min={fb(RECORD + REC_MENU_SLIDER_MIN)} max={fb(RECORD + REC_MENU_SLIDER_MAX)}")
+    check("Forge menu default is move 2.0x with existing derived speeds incl climb jump",
+          abs(fb(PLUGIN_BASE + sym["g_move_value"]) - 2.0) < 1e-6 and
           abs(fb(PLUGIN_BASE + sym["g_anim_multiplier"]) - 1.2) < 1e-6 and
           abs(fb(PLUGIN_BASE + sym["g_village_target"]) - 1.5) < 1e-6 and
-          abs(fb(PLUGIN_BASE + sym["g_air_multiplier"]) - (5.0 / 3.0)) < 1e-5,
-          f"move={fb(PLUGIN_BASE + sym['g_move_multiplier'])} "
+          abs(fb(PLUGIN_BASE + sym["g_air_multiplier"]) - (5.0 / 3.0)) < 1e-5 and
+          abs(fb(PLUGIN_BASE + sym["g_climb_jump_multiplier"]) - 3.0) < 1e-6,
+          f"move={fb(PLUGIN_BASE + sym['g_move_value'])} "
           f"anim={fb(PLUGIN_BASE + sym['g_anim_multiplier'])} "
           f"village={fb(PLUGIN_BASE + sym['g_village_target'])} "
-          f"air={fb(PLUGIN_BASE + sym['g_air_multiplier'])}")
+          f"air={fb(PLUGIN_BASE + sym['g_air_multiplier'])} "
+          f"climbjump={fb(PLUGIN_BASE + sym['g_climb_jump_multiplier'])}")
     check("Forge menu static labels and spacing are drawn",
           r32(RECORD + REC_MENU_TEXT_UNF_CALLS) >= 1 and
           r32(RECORD + REC_MENU_SPACING_CALLS) >= 1)
 
-    # Slider upper bound: 500% (5.0x).
-    w32(RECORD + REC_MENU_SLIDER_VALUE, 500)
+    # Plain click on the value text must emulate ImGui Ctrl+Click text input.
+    w32(RECORD + REC_MENU_MOUSE_CLICKED, 1)
+    w32(RECORD + REC_MENU_MOUSE_HOVER, 1)
     call(mu, PLUGIN_BASE + sym["forge_onImGuiRender"])
-    check("Forge menu slider 500% derives move 5.0 / animation 1.8 / village 3.0 / air 11/3",
-          r32(PLUGIN_BASE + sym["g_move_percent"]) == 500 and
-          r32(PLUGIN_BASE + sym["g_move_slider_percent"]) == 500 and
-          abs(fb(PLUGIN_BASE + sym["g_move_multiplier"]) - 5.0) < 1e-6 and
-          abs(fb(PLUGIN_BASE + sym["g_anim_multiplier"]) - 1.8) < 1e-6 and
-          abs(fb(PLUGIN_BASE + sym["g_village_target"]) - 3.0) < 1e-6 and
-          abs(fb(PLUGIN_BASE + sym["g_air_multiplier"]) - (11.0 / 3.0)) < 1e-5,
-          f"move={fb(PLUGIN_BASE + sym['g_move_multiplier'])} "
-          f"anim={fb(PLUGIN_BASE + sym['g_anim_multiplier'])} "
-          f"village={fb(PLUGIN_BASE + sym['g_village_target'])} "
-          f"air={fb(PLUGIN_BASE + sym['g_air_multiplier'])}")
+    check("plain click on the slider value forces ImGui text input",
+          r32(RECORD + REC_MENU_CTRL_SEEN) == 1,
+          str(r32(RECORD + REC_MENU_CTRL_SEEN)))
+    check("IO.KeyCtrl is restored after the slider call",
+          r32(IO_MIRROR + 196) == 0, str(r32(IO_MIRROR + 196)))
+    w32(RECORD + REC_MENU_MOUSE_CLICKED, 0)
+    w32(RECORD + REC_MENU_MOUSE_HOVER, 0)
+    call(mu, PLUGIN_BASE + sym["forge_onImGuiRender"])
+    check("without a click the slider is not forced into text input",
+          r32(RECORD + REC_MENU_CTRL_SEEN) == 0,
+          str(r32(RECORD + REC_MENU_CTRL_SEEN)))
 
-    # Custom input can go beyond the slider maximum: 800% = 8.0x.
-    w32(RECORD + REC_MENU_INPUT_VALUE, 800)
+    # 1.0x = vanilla for every derived speed (climb jump included).
+    wf(RECORD + REC_MENU_SLIDER_VALUE, 1.0)
     call(mu, PLUGIN_BASE + sym["forge_onImGuiRender"])
-    check("Forge menu input accepts 800% beyond the 500% slider",
-          r32(PLUGIN_BASE + sym["g_move_percent"]) == 800 and
-          abs(fb(PLUGIN_BASE + sym["g_move_multiplier"]) - 8.0) < 1e-6 and
-          abs(fb(PLUGIN_BASE + sym["g_anim_multiplier"]) - 2.4) < 1e-6 and
-          abs(fb(PLUGIN_BASE + sym["g_village_target"]) - 4.5) < 1e-6 and
-          abs(fb(PLUGIN_BASE + sym["g_air_multiplier"]) - (17.0 / 3.0)) < 1e-5,
-          f"percent={r32(PLUGIN_BASE + sym['g_move_percent'])} "
-          f"anim={fb(PLUGIN_BASE + sym['g_anim_multiplier'])} "
-          f"village={fb(PLUGIN_BASE + sym['g_village_target'])} "
-          f"air={fb(PLUGIN_BASE + sym['g_air_multiplier'])}")
-    w32(RECORD + REC_MENU_INPUT_VALUE, 0)
-    call(mu, PLUGIN_BASE + sym["forge_onImGuiRender"])
-    check("custom 800% stays authoritative while the slider thumb stays at 500",
-          r32(PLUGIN_BASE + sym["g_move_percent"]) == 800 and
-          r32(PLUGIN_BASE + sym["g_move_slider_percent"]) == 500 and
-          abs(fb(PLUGIN_BASE + sym["g_move_multiplier"]) - 8.0) < 1e-6)
-
-    # Custom input is clamped to 100%..1000%.
-    w32(RECORD + REC_MENU_INPUT_VALUE, 2000)
-    call(mu, PLUGIN_BASE + sym["forge_onImGuiRender"])
-    check("custom input above 1000% clamps to 1000%",
-          r32(PLUGIN_BASE + sym["g_move_percent"]) == 1000 and
-          abs(fb(PLUGIN_BASE + sym["g_move_multiplier"]) - 10.0) < 1e-6 and
-          abs(fb(PLUGIN_BASE + sym["g_anim_multiplier"]) - 2.8) < 1e-6,
-          f"percent={r32(PLUGIN_BASE + sym['g_move_percent'])} "
-          f"anim={fb(PLUGIN_BASE + sym['g_anim_multiplier'])}")
-    w32(RECORD + REC_MENU_INPUT_VALUE, 50)
-    call(mu, PLUGIN_BASE + sym["forge_onImGuiRender"])
-    check("custom input below 100% clamps to 100% (vanilla)",
-          r32(PLUGIN_BASE + sym["g_move_percent"]) == 100 and
-          abs(fb(PLUGIN_BASE + sym["g_move_multiplier"]) - 1.0) < 1e-6 and
-          abs(fb(PLUGIN_BASE + sym["g_anim_multiplier"]) - 1.0) < 1e-6)
-    w32(RECORD + REC_MENU_INPUT_VALUE, 0)
-
-    # 100% = vanilla for every derived sprint-chain speed.
-    w32(RECORD + REC_MENU_SLIDER_VALUE, 100)
-    call(mu, PLUGIN_BASE + sym["forge_onImGuiRender"])
-    check("Forge menu 100% gives vanilla move/animation/village/air",
-          r32(PLUGIN_BASE + sym["g_move_percent"]) == 100 and
-          abs(fb(PLUGIN_BASE + sym["g_move_multiplier"]) - 1.0) < 1e-6 and
+    check("movement 1.0x gives vanilla move/anim/village/air/climbjump",
+          abs(fb(PLUGIN_BASE + sym["g_move_value"]) - 1.0) < 1e-6 and
           abs(fb(PLUGIN_BASE + sym["g_anim_multiplier"]) - 1.0) < 1e-6 and
           abs(fb(PLUGIN_BASE + sym["g_village_target"]) - 1.0) < 1e-6 and
-          abs(fb(PLUGIN_BASE + sym["g_air_multiplier"]) - 1.0) < 1e-6,
-          f"move={fb(PLUGIN_BASE + sym['g_move_multiplier'])} "
-          f"anim={fb(PLUGIN_BASE + sym['g_anim_multiplier'])}")
+          abs(fb(PLUGIN_BASE + sym["g_air_multiplier"]) - 1.0) < 1e-6 and
+          abs(fb(PLUGIN_BASE + sym["g_climb_jump_multiplier"]) - 1.0) < 1e-6,
+          f"move={fb(PLUGIN_BASE + sym['g_move_value'])} "
+          f"anim={fb(PLUGIN_BASE + sym['g_anim_multiplier'])} "
+          f"climbjump={fb(PLUGIN_BASE + sym['g_climb_jump_multiplier'])}")
     update()
     rate(PLAYER, 1.25)
     ok, got = rate(PLAYER, 1.25)
-    check("menu 100%: task sprint animation target is vanilla 1.25",
+    check("movement 1.0x: task sprint animation target is vanilla 1.25",
           ok and abs(got - 1.25) < 1e-5, str(got))
     ok, mx, mz = root(PLAYER)
-    check("menu 100%: task sprint root displacement is not boosted (1.0x)",
+    check("movement 1.0x: task sprint root displacement is not boosted (1.0x)",
           ok and abs(mx - 1.0) < 1e-5 and abs(mz - 1.0) < 1e-5,
           f"{mx:.5f}, {mz:.5f}")
 
-    # 250% = move 2.5, animation 1.3, village 1.75, dune crest 2.0.
-    w32(RECORD + REC_MENU_SLIDER_VALUE, 250)
+    # 2.5x = move 2.5, animation 1.3, village 1.75, dune crest 2.0, climb jump 4.0.
+    wf(RECORD + REC_MENU_SLIDER_VALUE, 2.5)
     call(mu, PLUGIN_BASE + sym["forge_onImGuiRender"])
-    check("Forge menu 250% derives move/animation/village/air",
-          r32(PLUGIN_BASE + sym["g_move_percent"]) == 250 and
-          abs(fb(PLUGIN_BASE + sym["g_move_multiplier"]) - 2.5) < 1e-6 and
+    check("movement 2.5x derives move/animation/village/air/climbjump",
+          abs(fb(PLUGIN_BASE + sym["g_move_value"]) - 2.5) < 1e-6 and
           abs(fb(PLUGIN_BASE + sym["g_anim_multiplier"]) - 1.3) < 1e-6 and
           abs(fb(PLUGIN_BASE + sym["g_village_target"]) - 1.75) < 1e-6 and
-          abs(fb(PLUGIN_BASE + sym["g_air_multiplier"]) - 2.0) < 1e-6,
-          f"move={fb(PLUGIN_BASE + sym['g_move_multiplier'])} "
+          abs(fb(PLUGIN_BASE + sym["g_air_multiplier"]) - 2.0) < 1e-6 and
+          abs(fb(PLUGIN_BASE + sym["g_climb_jump_multiplier"]) - 4.0) < 1e-6,
+          f"move={fb(PLUGIN_BASE + sym['g_move_value'])} "
           f"anim={fb(PLUGIN_BASE + sym['g_anim_multiplier'])} "
           f"village={fb(PLUGIN_BASE + sym['g_village_target'])} "
-          f"air={fb(PLUGIN_BASE + sym['g_air_multiplier'])}")
+          f"air={fb(PLUGIN_BASE + sym['g_air_multiplier'])} "
+          f"climbjump={fb(PLUGIN_BASE + sym['g_climb_jump_multiplier'])}")
     before = r32(RECORD + REC_RATE_CALLS)
     update()
-    check("menu 250%: onUpdate re-applies the stored rate and sets sprint target 2.5",
+    check("movement 2.5x: onUpdate re-applies the stored rate and sets sprint target 2.5",
           r32(RECORD + REC_RATE_CALLS) > before and
           abs(fb(PLUGIN_BASE + sym["g_sprint_target"]) - 2.5) < 1e-6,
           f"calls={r32(RECORD + REC_RATE_CALLS)} target={fb(PLUGIN_BASE + sym['g_sprint_target'])}")
 
     ok, got = rate(PLAYER, 1.25)
-    check("menu 250%: flat sprint animation target is 1.25 x 1.3 = 1.625",
+    check("movement 2.5x: flat sprint animation target is 1.25 x 1.3 = 1.625",
           ok and abs(got - 1.625) < 1e-5, str(got))
     ok, got = rate2(PLAYER, 1.25)
-    check("menu 250%: second motion slot gets the same target (1.625)",
+    check("movement 2.5x: second motion slot gets the same target (1.625)",
           ok and abs(got - 1.625) < 1e-5, str(got))
     ok, mx, mz = root(PLAYER)
     expected_menu_flat = 2.5 * 1.25 / (1.25 * 1.3)
-    check("menu 250%: flat ground delta compensation makes total speed 2.5x",
+    check("movement 2.5x: flat ground delta compensation makes total speed 2.5x",
           ok and abs(mx - expected_menu_flat) < 1e-5 and abs(mz - expected_menu_flat) < 1e-5,
           f"{mx:.5f}, {mz:.5f}")
     ok, got = rate(PLAYER, 1.4)
-    check("menu 250%: downhill rate 1.4 keeps the flat animation target (1.625)",
+    check("movement 2.5x: downhill rate 1.4 keeps the flat animation target (1.625)",
           ok and abs(got - 1.625) < 1e-5, str(got))
     ok, mx, mz = root(PLAYER)
     expected_menu_downhill = 2.5 * 1.4 / (1.25 * 1.3)
-    check("menu 250%: downhill ground delta compensation makes total speed 2.5x",
+    check("movement 2.5x: downhill ground delta compensation makes total speed 2.5x",
           ok and abs(mx - expected_menu_downhill) < 1e-5 and abs(mz - expected_menu_downhill) < 1e-5,
           f"{mx:.5f}, {mz:.5f}")
 
-    # Village at 250%: derived move 1.75, animation stays proportional (1.3).
+    # Village at 2.5x: derived move 1.75, animation stays proportional (1.3).
     w32(PLAYER + 0x13C8, 1)
     w16(PLAYER + 0x2506, 2)
     w16(PLAYER + 0x250A, 0x03EA)
     update()
     ok, got = rate(PLAYER, 1.25)
-    check("menu 250%: village animation target is 1.25 x 1.3 = 1.625",
+    check("movement 2.5x: village animation target is 1.25 x 1.3 = 1.625",
           ok and abs(got - 1.625) < 1e-5, str(got))
     ok, got = rate2(PLAYER, 1.25)
-    check("menu 250%: village second slot gets the same target (1.625)",
+    check("movement 2.5x: village second slot gets the same target (1.625)",
           ok and abs(got - 1.625) < 1e-5, str(got))
     ok, mx, mz = root(PLAYER)
     expected_menu_village = 1.75 * 1.25 / (1.25 * 1.3)
-    check("menu 250%: village sprint total displacement is the derived 1.75x",
+    check("movement 2.5x: village sprint total displacement is the derived 1.75x",
           ok and abs(mx - expected_menu_village) < 1e-5 and abs(mz - expected_menu_village) < 1e-5,
           f"{mx:.5f}, {mz:.5f}")
     w32(PLAYER + 0x13C8, 0)
@@ -837,7 +841,7 @@ def main() -> int:
     w16(PLAYER + 0x250A, 0x02)
     update()
 
-    # Dune-crest air travel at 250%: derived 2.0x horizontal.
+    # Dune-crest air travel at 2.5x: derived 2.0x horizontal.
     w16(PLAYER + 0x2506, 4)
     w16(PLAYER + 0x250A, 0)
     wf(PLAYER + 0x40, 0.0)
@@ -846,7 +850,7 @@ def main() -> int:
     wf(PLAYER + 0x40, 1.0)
     wf(PLAYER + 0x48, 1.0)
     update()
-    check("menu 250%: dune-crest air displacement is the derived 2.0x",
+    check("movement 2.5x: dune-crest air displacement is the derived 2.0x",
           abs(fb(PLAYER + 0x40) - 2.0) < 1e-5 and abs(fb(PLAYER + 0x48) - 2.0) < 1e-5,
           f"{fb(PLAYER + 0x40):.5f}, {fb(PLAYER + 0x48):.5f}")
     w16(PLAYER + 0x2506, 2)
@@ -857,15 +861,96 @@ def main() -> int:
     update()
     rate(PLAYER, 1.25)
 
-    # Back to the default for the remaining tests.
-    w32(RECORD + REC_MENU_SLIDER_VALUE, 200)
+    # Climb B jump should follow the same movement-speed derivation.
+    def menu_climb_jump_y():
+        set_input(B)
+        wf(PLAYER + 0x13E0, 80.0)
+        w16(PLAYER + 0x2506, 1)
+        w16(PLAYER + 0x250A, 0x00)
+        update()
+        w16(PLAYER + 0x250A, 0x08)
+        wf(PLAYER + 0x40, 100.0)
+        wf(PLAYER + 0x44, 200.0)
+        wf(PLAYER + 0x48, 300.0)
+        update()
+        w16(PLAYER + 0x2506, 1)
+        w16(PLAYER + 0x250A, 0x2A)
+        wf(PLAYER + 0x40, 100.0)
+        wf(PLAYER + 0x44, 220.0)
+        wf(PLAYER + 0x48, 300.0)
+        update()
+        return fb(PLAYER + 0x44)
+
+    got_y = menu_climb_jump_y()
+    check("movement 2.5x: climb B jump is 4.0x (200 + 20*4 = 280)",
+          abs(got_y - 280.0) < 1e-5, str(got_y))
+
+    # 5.0x = slider max: move 5.0, anim 1.8, village 3.0, dune 11/3, climb jump 9.0.
+    wf(RECORD + REC_MENU_SLIDER_VALUE, 5.0)
     call(mu, PLUGIN_BASE + sym["forge_onImGuiRender"])
-    check("Forge menu reset to 200 restores move 2.0 / animation 1.2 / village 1.5 / air 5/3",
-          r32(PLUGIN_BASE + sym["g_move_percent"]) == 200 and
-          abs(fb(PLUGIN_BASE + sym["g_move_multiplier"]) - 2.0) < 1e-6 and
+    check("movement 5.0x derives move 5.0 / animation 1.8 / village 3.0 / air 11/3 / climbjump 9.0",
+          abs(fb(PLUGIN_BASE + sym["g_move_value"]) - 5.0) < 1e-6 and
+          abs(fb(PLUGIN_BASE + sym["g_anim_multiplier"]) - 1.8) < 1e-6 and
+          abs(fb(PLUGIN_BASE + sym["g_village_target"]) - 3.0) < 1e-6 and
+          abs(fb(PLUGIN_BASE + sym["g_air_multiplier"]) - (11.0 / 3.0)) < 1e-5 and
+          abs(fb(PLUGIN_BASE + sym["g_climb_jump_multiplier"]) - 9.0) < 1e-6,
+          f"anim={fb(PLUGIN_BASE + sym['g_anim_multiplier'])} "
+          f"village={fb(PLUGIN_BASE + sym['g_village_target'])} "
+          f"air={fb(PLUGIN_BASE + sym['g_air_multiplier'])} "
+          f"climbjump={fb(PLUGIN_BASE + sym['g_climb_jump_multiplier'])}")
+    got_y = menu_climb_jump_y()
+    check("movement 5.0x: climb B jump is 9.0x (200 + 20*9 = 380)",
+          abs(got_y - 380.0) < 1e-5, str(got_y))
+
+    # Typed 10x is NOT clamped to the 5x slider max; climb jump follows to 19x.
+    wf(RECORD + REC_MENU_SLIDER_VALUE, 10.0)
+    call(mu, PLUGIN_BASE + sym["forge_onImGuiRender"])
+    check("typed 10.0x stays 10.0x (not clamped) and derives anim 2.8 / village 5.5 / air 7.0 / climbjump 19.0",
+          abs(fb(PLUGIN_BASE + sym["g_move_value"]) - 10.0) < 1e-6 and
+          abs(fb(PLUGIN_BASE + sym["g_anim_multiplier"]) - 2.8) < 1e-6 and
+          abs(fb(PLUGIN_BASE + sym["g_village_target"]) - 5.5) < 1e-6 and
+          abs(fb(PLUGIN_BASE + sym["g_air_multiplier"]) - 7.0) < 1e-5 and
+          abs(fb(PLUGIN_BASE + sym["g_climb_jump_multiplier"]) - 19.0) < 1e-6,
+          f"move={fb(PLUGIN_BASE + sym['g_move_value'])} "
+          f"anim={fb(PLUGIN_BASE + sym['g_anim_multiplier'])} "
+          f"climbjump={fb(PLUGIN_BASE + sym['g_climb_jump_multiplier'])}")
+    got_y = menu_climb_jump_y()
+    check("typed 10.0x: climb B jump is 19.0x (200 + 20*19 = 580)",
+          abs(got_y - 580.0) < 1e-5, str(got_y))
+
+    # Typed 10000x is also accepted: no upper clamp at all.
+    wf(RECORD + REC_MENU_SLIDER_VALUE, 10000.0)
+    call(mu, PLUGIN_BASE + sym["forge_onImGuiRender"])
+    check("typed 10000.0x stays 10000.0x with derived anim 2000.8 / climbjump 19999.0",
+          abs(fb(PLUGIN_BASE + sym["g_move_value"]) - 10000.0) < 1e-3 and
+          abs(fb(PLUGIN_BASE + sym["g_anim_multiplier"]) - 2000.8) < 0.1 and
+          abs(fb(PLUGIN_BASE + sym["g_climb_jump_multiplier"]) - 19999.0) < 0.5,
+          f"move={fb(PLUGIN_BASE + sym['g_move_value'])} "
+          f"anim={fb(PLUGIN_BASE + sym['g_anim_multiplier'])} "
+          f"climbjump={fb(PLUGIN_BASE + sym['g_climb_jump_multiplier'])}")
+
+    # Non-positive typed values fall back to 1.0x (only invalid values are sanitized).
+    wf(RECORD + REC_MENU_SLIDER_VALUE, 0.0)
+    call(mu, PLUGIN_BASE + sym["forge_onImGuiRender"])
+    check("typed 0 falls back to 1.0x (and derives climbjump 1.0)",
+          abs(fb(PLUGIN_BASE + sym["g_move_value"]) - 1.0) < 1e-6 and
+          abs(fb(PLUGIN_BASE + sym["g_anim_multiplier"]) - 1.0) < 1e-6 and
+          abs(fb(PLUGIN_BASE + sym["g_climb_jump_multiplier"]) - 1.0) < 1e-6)
+
+    # Back to the default for the remaining tests.
+    wf(RECORD + REC_MENU_SLIDER_VALUE, 2.0)
+    call(mu, PLUGIN_BASE + sym["forge_onImGuiRender"])
+    check("reset to 2.00x restores move 2.0 / anim 1.2 / village 1.5 / air 5/3 / climbjump 3.0",
+          abs(fb(PLUGIN_BASE + sym["g_move_value"]) - 2.0) < 1e-6 and
           abs(fb(PLUGIN_BASE + sym["g_anim_multiplier"]) - 1.2) < 1e-6 and
           abs(fb(PLUGIN_BASE + sym["g_village_target"]) - 1.5) < 1e-6 and
-          abs(fb(PLUGIN_BASE + sym["g_air_multiplier"]) - (5.0 / 3.0)) < 1e-5)
+          abs(fb(PLUGIN_BASE + sym["g_air_multiplier"]) - (5.0 / 3.0)) < 1e-5 and
+          abs(fb(PLUGIN_BASE + sym["g_climb_jump_multiplier"]) - 3.0) < 1e-6)
+    set_input(R)
+    w16(PLAYER + 0x2506, 2)
+    w16(PLAYER + 0x250A, 0x02)
+    wf(PLAYER + 0x40, 0.0)
+    wf(PLAYER + 0x48, 0.0)
     update()
     rate(PLAYER, 1.25)
 

@@ -56,19 +56,6 @@ extern void forge_hook_create(ForgeHook *hook, u32 target, u32 detour, u32 *orig
 extern u32 forge_input_isDown(u32 button);
 extern void forge_log(int level, const char *fmt, ...);
 
-/*
- * Forge's cimgui bridge (runtime/forge_imgui.c) is softfp, while the game
- * hooks in this plugin need hard-float.  The widgets used here take only
- * integer and pointer arguments, which are passed in r0-r3/stack identically
- * under both conventions, so they can be called directly.
- */
-extern int igSliderInt(const char *label, int *v, int v_min, int v_max,
-                       const char *format, int flags);
-extern int igInputInt(const char *label, int *v, int step, int step_fast, int flags);
-extern void igTextUnformatted(const char *text, const char *text_end);
-extern void igText(const char *fmt, ...);
-extern void igSpacing(void);
-
 #define EXPORT __attribute__((visibility("default")))
 
 /*
@@ -145,21 +132,19 @@ extern void igSpacing(void);
 #define SPRINT_MULTIPLIER      2.0f
 #define VILLAGE_SPRINT_MULTIPLIER 1.5f
 /* Vertical B jump/burst displacement multiplier (horizontal stays original). */
-#define CLIMB_JUMP_DISTANCE_MULTIPLIER 3.0f
+#define CLIMB_JUMP_DISTANCE_MULTIPLIER 3.0f  /* at default SPRINT_MULTIPLIER (2.0x) */
 #define CLIMB_BURST_FRAMES          15u
-#define MOVE_PERCENT_DEFAULT      200
-#define MOVE_SLIDER_MIN           100
-#define MOVE_SLIDER_MAX           500
-#define MOVE_INPUT_MIN            100
-#define MOVE_INPUT_MAX            1000
+#define MOVE_SLIDER_MIN         1.0f   /* Forge slider drag range, in x */
+#define MOVE_SLIDER_MAX         5.0f
 #define FLAT_SPRINT_BASE_RATE  1.25f  /* flat-ground sprint base seen in traces (+0x14B0) */
-#define ANIMATION_RATE_MULTIPLIER 1.2f  /* at default MOVE_PERCENT_DEFAULT */
-#define AIR_SPEED_MULTIPLIER   (5.0f / 3.0f)  /* dune crest: at default MOVE_PERCENT_DEFAULT */
+#define ANIMATION_RATE_MULTIPLIER 1.2f  /* at default SPRINT_MULTIPLIER (2.0x) */
+#define AIR_SPEED_MULTIPLIER   (5.0f / 3.0f)  /* dune crest: at default 2.0x */
 /*
- * The Forge menu selects the movement multiplier (default 2.0x, 100%-300%).
+ * The Forge menu selects the movement multiplier (default 2.0x; slider drag
+ * range 1.0x-5.0x, typed values may be any positive number).
  * Animation, village, dune-crest and step-down multipliers are derived from
- * it by linear interpolation between vanilla (100% = all original speed) and
- * the current default (200% = move 2.0, animation 1.2, village 1.5, dune
+ * it by linear interpolation between vanilla (1.0x = all original speed) and
+ * the current default (2.0x = move 2.0, animation 1.2, village 1.5, dune
  * crest 5/3, step-down = move).  The movement target is applied around the
  * player's per-frame motion
  * evaluator (main+0x954A68): it writes position at player+0x40/+0x44/+0x48
@@ -207,17 +192,18 @@ static float g_step_prev_z;
 static float g_sprint_target = SPRINT_MULTIPLIER;
 
 /*
- * Forge Plugin UI setting: main movement speed in percent (200 = 2.0x).
- * The other sprint speeds below are derived from it (see update_derived_speeds).
- * At the defaults the derived values equal the original constants above.
+ * Forge Plugin UI setting: main movement multiplier (default 2.0x).  It is
+ * shared with the softfp UI translation unit (sprint_ui.c), which writes it.
+ * The other sprint speeds below are derived from it; at the defaults the
+ * derived values equal the original constants above.
  */
-static int g_move_percent = MOVE_PERCENT_DEFAULT;
-static int g_move_slider_percent = MOVE_PERCENT_DEFAULT;
-static int g_move_applied_percent = MOVE_PERCENT_DEFAULT;
+float g_move_value = SPRINT_MULTIPLIER;
+static float g_move_applied_value = SPRINT_MULTIPLIER;
 static float g_move_multiplier = SPRINT_MULTIPLIER;
 static float g_anim_multiplier = ANIMATION_RATE_MULTIPLIER;
 static float g_village_target = VILLAGE_SPRINT_MULTIPLIER;
 static float g_air_multiplier = AIR_SPEED_MULTIPLIER;
+static float g_climb_jump_multiplier = CLIMB_JUMP_DISTANCE_MULTIPLIER;
 
 /* State of the latest SetMotionRate call for the local hunter's sprint. */
 static u32 g_rate_hunter;
@@ -749,27 +735,43 @@ static void update_climb_stamina(u32 hunter, u32 slot, bool active)
 }
 
 /*
- * Derive every sprint-chain speed from the one Forge-menu movement value.
- * 100% is vanilla for all of them, 200% (default) reproduces the current
- * tuning exactly, and other values continue linearly:
+ * Derive every sprint-chain speed from the one Forge-menu movement value
+ * (in x, not percent).  1.0x is vanilla for all of them, 2.0x (default)
+ * reproduces the current tuning exactly, and other values continue linearly:
  *   animation = 1.0 + 0.2 * (move - 1)    (2.0 -> 1.2, 2.5 -> 1.3)
  *   village   = 1.0 + 0.5 * (move - 1)    (2.0 -> 1.5)
  *   dune air  = 1.0 + (2/3) * (move - 1)  (2.0 -> 5/3)
+ *   climb jump= 1.0 + 2.0 * (move - 1)    (2.0 -> 3.0, 5.0 -> 9.0; min 1.0)
+ * Values typed into the slider text input are NOT clamped to the 1-5 slider
+ * range; only a non-finite or non-positive value is replaced with 1.0x.
  * Step-down uses the same target as the flat sprint of its mode.  Climbing
  * is a separate system and stays fixed (3x jump, original animation).
  */
 static void update_derived_speeds(void)
 {
-    if (g_move_percent < MOVE_INPUT_MIN)
-        g_move_percent = MOVE_INPUT_MIN;
-    if (g_move_percent > MOVE_INPUT_MAX)
-        g_move_percent = MOVE_INPUT_MAX;
-    float move = (float)g_move_percent * 0.01f;
+    u32 bits = float_bits(g_move_value);
+    if (!(g_move_value > 0.0f) || (bits & 0x7F800000u) == 0x7F800000u)
+        g_move_value = 1.0f;
+    float move = g_move_value;
     float t = (move - 1.0f) / (SPRINT_MULTIPLIER - 1.0f);
     g_move_multiplier = move;
     g_anim_multiplier = 1.0f + (ANIMATION_RATE_MULTIPLIER - 1.0f) * t;
     g_village_target = 1.0f + (VILLAGE_SPRINT_MULTIPLIER - 1.0f) * t;
     g_air_multiplier = 1.0f + (AIR_SPEED_MULTIPLIER - 1.0f) * t;
+    g_climb_jump_multiplier = 1.0f + (CLIMB_JUMP_DISTANCE_MULTIPLIER - 1.0f) * t;
+    if (g_climb_jump_multiplier < 1.0f)
+        g_climb_jump_multiplier = 1.0f;
+}
+
+/* Called from the softfp Forge UI (sprint_ui.c) after a slider text change. */
+void sprint_boost_apply_speed(void)
+{
+    update_derived_speeds();
+    forge_log(LOG_INFO,
+              "[sprint-boost] movement speed set to %.2fx (move x%.2f, animation x%.2f, village x%.2f, air x%.2f, climbjump x%.2f)",
+              (double)g_move_value, (double)g_move_multiplier, (double)g_anim_multiplier,
+              (double)g_village_target, (double)g_air_multiplier,
+              (double)g_climb_jump_multiplier);
 }
 
 EXPORT void forge_onLoad(ForgePluginInfo *p)
@@ -805,7 +807,7 @@ EXPORT void forge_onInit(void)
               (double)g_move_multiplier, (double)g_village_target,
               (double)g_anim_multiplier,
               (double)g_air_multiplier,
-              (double)CLIMB_JUMP_DISTANCE_MULTIPLIER);
+              (double)g_climb_jump_multiplier);
 }
 
 EXPORT void forge_onUpdate(float dt)
@@ -868,7 +870,7 @@ EXPORT void forge_onUpdate(float dt)
                   (double)g_move_multiplier, (double)g_village_target,
                   (double)g_anim_multiplier,
                   (double)g_air_multiplier,
-                  (double)CLIMB_JUMP_DISTANCE_MULTIPLIER);
+                  (double)g_climb_jump_multiplier);
     }
     if (!g_rate_hook.original || !g_rate2_hook.original || !g_motion_hook.original)
         return;
@@ -989,7 +991,7 @@ EXPORT void forge_onUpdate(float dt)
                   "[sprint-boost] JUMP ON: hunter=%08x slot=%u action=%04x:%04x area=%u large_monsters=%u -> jump distance x%.1f, animation x%.1f, stamina free",
                   hunter, slot, act_group, act_no,
                   read8(hunter + PL_AREA), g_diag_monsters,
-                  (double)CLIMB_JUMP_DISTANCE_MULTIPLIER, 1.0);
+                  (double)g_climb_jump_multiplier, 1.0);
     } else if (!climb_jump_active && g_jump_was_active) {
         forge_log(LOG_INFO,
                   "[sprint-boost] JUMP OFF: action=%04x:%04x area=%u large_monsters=%u aware_id=%u aggro=%d notice=%u",
@@ -1094,7 +1096,8 @@ EXPORT void forge_onUpdate(float dt)
 
     /*
      * Climb: keep the previous position while in any climb context.  Vertical
-     * B jump/burst vertical movement uses 3x; horizontal climb movement stays
+     * B jump/burst vertical movement uses the derived jump multiplier
+     * (default 3x); horizontal climb movement stays
      * original speed.  The direction is classified from the frame delta
      * itself, so it does not depend on guessing action numbers.
      * The animation rate is untouched; 69/8c edge transitions and the outward
@@ -1121,10 +1124,10 @@ EXPORT void forge_onUpdate(float dt)
                     /* Horizontal: no scaling at all, keep original speed. */
                     climb_boost_active = false;
                 } else {
-                    /* Vertical B jump/burst: 3x in all axes. */
-                    cx = g_climb_jump_prev_x + dx * CLIMB_JUMP_DISTANCE_MULTIPLIER;
-                    cy = g_climb_jump_prev_y + dy * CLIMB_JUMP_DISTANCE_MULTIPLIER;
-                    cz = g_climb_jump_prev_z + dz * CLIMB_JUMP_DISTANCE_MULTIPLIER;
+                    /* Vertical B jump/burst: derived multiplier in all axes. */
+                    cx = g_climb_jump_prev_x + dx * g_climb_jump_multiplier;
+                    cy = g_climb_jump_prev_y + dy * g_climb_jump_multiplier;
+                    cz = g_climb_jump_prev_z + dz * g_climb_jump_multiplier;
                     write_float(hunter + 0x40u, cx);
                     write_float(hunter + 0x44u, cy);
                     write_float(hunter + 0x48u, cz);
@@ -1201,9 +1204,9 @@ EXPORT void forge_onUpdate(float dt)
     }
 
     bool rate_state = hunter_ready && action_is_boosted(act_group, act_no);
-    bool speed_changed = g_move_percent != g_move_applied_percent;
+    bool speed_changed = float_bits(g_move_value) != float_bits(g_move_applied_value);
     if (speed_changed)
-        g_move_applied_percent = g_move_percent;
+        g_move_applied_value = g_move_value;
 
     if (!rate_state) {
         /* The next sprint will establish a fresh base rate. */
@@ -1246,47 +1249,4 @@ EXPORT void forge_onUpdate(float dt)
                          climb_gate_open && is_climb_context);
     if (g_climb_burst_frames > 0u)
         g_climb_burst_frames--;
-}
-
-/*
- * Forge's "Plugin UI" section calls this every frame while it is expanded.
- * The slider is kept in percent so the cimgui bridge needs only integer
- * arguments (see the extern declarations at the top).
- */
-EXPORT void forge_onImGuiRender(void)
-{
-    int before = g_move_percent;
-    int slider_before = g_move_slider_percent;
-
-    igSpacing();
-    igTextUnformatted("SprintBoost - movement speed", 0);
-    igSliderInt("Movement speed", &g_move_slider_percent,
-                MOVE_SLIDER_MIN, MOVE_SLIDER_MAX, "%d%%", 0);
-    if (g_move_slider_percent != slider_before) {
-        /* The slider was dragged: it becomes the authoritative value. */
-        g_move_percent = g_move_slider_percent;
-    } else if (g_move_slider_percent != g_move_percent) {
-        /* A value typed in the input box outside the slider range: keep the thumb in range. */
-        int shown = g_move_percent;
-        if (shown < MOVE_SLIDER_MIN)
-            shown = MOVE_SLIDER_MIN;
-        if (shown > MOVE_SLIDER_MAX)
-            shown = MOVE_SLIDER_MAX;
-        g_move_slider_percent = shown;
-    }
-    igInputInt("Custom speed (%)", &g_move_percent, 0, 0, 0);
-    igTextUnformatted("Slider: 100% - 500%. Input: 100% - 1000%.", 0);
-    igTextUnformatted("200% = x2.0 sprint movement (default).", 0);
-    igTextUnformatted("Animation follows: 200% -> x1.2, 250% -> x1.3.", 0);
-    igTextUnformatted("Village and dune-crest speeds also follow automatically.", 0);
-    igTextUnformatted("Climb jump stays x3 (not affected).", 0);
-    igTextUnformatted("Resets to 200% when the game restarts.", 0);
-
-    if (g_move_percent != before) {
-        update_derived_speeds();
-        forge_log(LOG_INFO,
-                  "[sprint-boost] movement speed set to %d%% (move x%.2f, animation x%.2f, village x%.2f, air x%.2f)",
-                  g_move_percent, (double)g_move_multiplier, (double)g_anim_multiplier,
-                  (double)g_village_target, (double)g_air_multiplier);
-    }
 }

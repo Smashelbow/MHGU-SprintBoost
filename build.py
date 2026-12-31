@@ -80,44 +80,54 @@ def build():
     BUILD.mkdir(parents=True, exist_ok=True)
     elf = BUILD / "sprint_boost.elf"
     kind, tool = find_tool()
+    obj_c = BUILD / "sprint_boost.o"
+    obj_ui = BUILD / "sprint_ui.o"
+    obj_s = BUILD / "nro_start.o"
+    common = [
+        "-std=gnu11", "-O2", "-fPIC", "-ffreestanding", "-fno-builtin", "-ffp-contract=off",
+        "-fno-tree-vectorize", "-fno-tree-slp-vectorize",
+        "-fno-stack-protector", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
+        "-fvisibility=hidden", "-g0", "-ffunction-sections", "-fdata-sections",
+        "-Wall", "-Wextra", "-Werror",
+    ]
     if kind == "zig":
-        obj_c = BUILD / "sprint_boost.o"
-        obj_s = BUILD / "nro_start.o"
         # The game's SetMotionRate takes its float in s0 (hard-float AAPCS).
         # The hook detour and every call to the original must use the same ABI;
         # a softfp detour would overwrite s0 and freeze the motion.
-        common = ["--target=arm-freestanding-eabihf", "-mcpu=cortex_a15", "-marm"]
+        hard = ["--target=arm-freestanding-eabihf", "-mcpu=cortex_a15", "-marm", "-mfpu=vfpv3-d16", "-mfloat-abi=hard"]
+        # Forge's cimgui bridge is softfp, so only the menu UI is softfp.
+        soft = ["--target=arm-freestanding-eabi", "-mcpu=cortex_a15", "-marm", "-mfpu=vfpv3-d16", "-mfloat-abi=softfp"]
         subprocess.run([
-            tool, "cc", *common, "-mfpu=vfpv3-d16", "-mfloat-abi=hard",
-            "-std=gnu11", "-O2", "-fPIC", "-ffreestanding", "-fno-builtin", "-ffp-contract=off",
-            "-fno-tree-vectorize", "-fno-tree-slp-vectorize",
-            "-fno-stack-protector", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
-            "-fvisibility=hidden", "-g0", "-ffunction-sections", "-fdata-sections",
-            "-Wall", "-Wextra", "-Werror", "-c",
-            str(SOURCE / "sprint_boost.c"), "-o", str(obj_c),
-        ], check=True, cwd=PROJECT)
-        subprocess.run([tool, "cc", *common, "-g0", "-c", str(SOURCE / "nro_start.S"), "-o", str(obj_s)],
-                       check=True, cwd=PROJECT)
+            tool, "cc", *hard, *common, "-c", str(SOURCE / "sprint_boost.c"), "-o", str(obj_c),
+        ], check=True)
+        subprocess.run([
+            tool, "cc", *soft, *common, "-c", str(SOURCE / "sprint_ui.c"), "-o", str(obj_ui),
+        ], check=True)
+        subprocess.run([tool, "cc", *soft, "-g0", "-c", str(SOURCE / "nro_start.S"), "-o", str(obj_s)], check=True)
         subprocess.run([
             tool, "ld.lld", "-m", "armelf", "-T", str(SOURCE / "nro.ld"),
             "-shared", "--gc-sections", "--hash-style=both",
             "--version-script=" + str(SOURCE / "exports.map"),
             "--build-id=none", "-z", "noexecstack", "-z", "max-page-size=0x1000",
-            str(obj_s), str(obj_c), "-o", str(elf),
-        ], check=True, cwd=PROJECT)
+            str(obj_s), str(obj_c), str(obj_ui), "-o", str(elf),
+        ], check=True)
     else:
+        hard = ["-mcpu=cortex-a15", "-marm", "-mfpu=vfpv3-d16", "-mfloat-abi=hard"]
+        soft = ["-mcpu=cortex-a15", "-marm", "-mfpu=vfpv3-d16", "-mfloat-abi=softfp"]
         subprocess.run([
-            tool, "-std=gnu11", "-mcpu=cortex-a15", "-marm", "-mfpu=vfpv3-d16", "-mfloat-abi=hard",
-            "-O2", "-fPIC", "-ffreestanding", "-fno-builtin", "-ffp-contract=off",
-            "-fno-tree-vectorize", "-fno-tree-slp-vectorize",
-            "-fno-stack-protector", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
-            "-fvisibility=hidden", "-nostdlib", "-shared", "-Wall", "-Wextra", "-Werror",
-            str(SOURCE / "sprint_boost.c"), str(SOURCE / "nro_start.S"),
+            tool, *hard, *common, "-c", str(SOURCE / "sprint_boost.c"), "-o", str(obj_c),
+        ], check=True)
+        subprocess.run([
+            tool, *soft, *common, "-c", str(SOURCE / "sprint_ui.c"), "-o", str(obj_ui),
+        ], check=True)
+        subprocess.run([tool, *soft, "-g0", "-c", str(SOURCE / "nro_start.S"), "-o", str(obj_s)], check=True)
+        subprocess.run([
+            tool, "-nostdlib", "-shared", str(obj_s), str(obj_c), str(obj_ui),
             "-Wl,-T," + str(SOURCE / "nro.ld"), "-Wl,--hash-style=both",
             "-Wl,--version-script=" + str(SOURCE / "exports.map"),
             "-Wl,--build-id=none", "-Wl,-z,noexecstack", "-Wl,-init,init,-fini,fini",
             "-o", str(elf),
-        ], check=True, cwd=PROJECT)
+        ], check=True)
     nro = elf_to_nro(elf.read_bytes())
     OUTPUT.write_bytes(nro)
     MOD_NRO.parent.mkdir(parents=True, exist_ok=True)
